@@ -9,16 +9,21 @@ Registro vivo de:
 
 ## 1. Textos de `bibliografia.md` aún no leídos (faltan los PDFs)
 
-### Prioridad ALTA (impacto directo en normas cuantitativas de Mandarín y burst de oclusivas)
+### Prioridad ALTA (únicos huecos cuantitativos aún abiertos en `src/phonetics.c`)
 
-- [x] **Lee, W.-S., & Zee, E. (2003).** *Standard Chinese (Beijing).* Journal of the International Phonetic Association, 33(1), 109–112. DOI: `10.1017/S0025100303001208`. *(Leído completo; aporta inventario articulatorio, apicales post-alveolares, diptongación `[ɤ→ʌ]` y glotalización de Tono 3, pero NO incluye tablas numéricas de Hz → se agrega abajo la necesidad de un corpus acústico cuantitativo de Beijing, ej. Svantesson 1986 / Zee & Lee 2001.)*
-- [x] **Jongman, A., Wayland, R., & Wong, S. (2000).** *Acoustic characteristics of English fricatives.* JASA, 108(3), 1252–1263. DOI: `10.1121/1.1288413`. *(Leído completo; integrado en `resumen-bibliografia.md` y en el protocolo Hamming 40 ms + M1–M4 + pico con preénfasis 98%.)*
-- [x] **Lisker, L., & Abramson, A. S. (1964).** *A cross-language study of voicing in initial stops: Acoustical measurements.* Word, 20(3), 384–422. DOI: `10.1080/00437956.1964.11659830`. *(Leído completo; integradas tablas de VOT de español, cantonés, inglés y progresión labial < alveolar < velar + voicing lead.)*
-- [x] **Shadle, C. H. (1991).** *The effect of geometry on source mechanisms of fricative consonants.* Journal of Phonetics, 19(3–4), 409–424. DOI: `10.1016/S0095-4470(19)30332-8`. *(Leído completo; diferenciación física fuente de obstáculo `/s, ʃ/` vs. fuente de pared `/ç, x/` integrada.)*
-- [ ] **Forrest, K., Weismer, G., Milenkovic, P., & Dougall, R. N. (1988).** *Statistical analysis of word-initial voiceless obstruents: Preliminary data.* JASA, 84(1), 115–123. DOI: `10.1121/1.396977`.
-  - **Por qué urge:** Introduce el uso de los 4 momentos espectrales en el *burst* de oclusivas sordas `/p, t, k/` (complemento necesario cuando el VOT largo degrada la ecuación de locus de Sussman).
-- [ ] **Svantesson, J.-O. (1986)** (*Acoustic analysis of Chinese fricatives and affricates*, J. Chinese Linguistics 14, 53–70) y **Zee, E., & Lee, W.-S. (2001)** (*An acoustical analysis of the vowels in Beijing Mandarin*, Proc. Eurospeech 2001, 643–646).
-  - **Por qué urge:** Como Lee & Zee (2003) es cualitativo (sin tablas en Hz), estas son las fuentes cuantitativas primarias para reemplazar las estimaciones provisionales de F1–F3 de `/y, ɤ/` y CoG/pico de `/ʂ, ɕ/` del mandarín en `src/phonetics.c`.
+- [x] **Lee, W.-S., & Zee, E. (2003).** *Standard Chinese (Beijing).* JIPA 33(1), 109–112.
+- [x] **Zee, E., & Lee, W.-S. (2001).** *An acoustical analysis of the vowels in Beijing Mandarin.* Eurospeech 2001, 643–646. *(Leído completo; tablas exactas $n=50$ de `/i, y, ɤ, u, a, ɹ̩, ɻ̩, əɚ/` integradas en `src/phonetics.c`.)*
+- [x] **Svantesson, J.-O. (1983).** *Acoustic analysis of Chinese fricatives and affricates.* Lund Working Papers 25, 195–211 (`felix,+Journal+manager,+1983.25_13.pdf`), **Li & Gu (2015)** (*INTERSPEECH 2015*), **Lee (2008)** (*ISSP 2008*), **Hamann (2002)** y **Halle & Stevens (1997)** (en *Fujimura Festschrift*). *(Leídos completos; rangos de `/s, ʂ, ɕ/` y contraste apical vs. anterodorsal integrados.)*
+- [x] **Jongman, A., Wayland, R., & Wong, S. (2000).** *Acoustic characteristics of English fricatives.* JASA 108(3), 1252–1263.
+- [x] **Forrest, K., Weismer, G., Milenkovic, P., & Dougall, R. N. (1988).** *Statistical analysis of word-initial voiceless obstruents.* JASA 84(1), 115–123. *(Leído completo; protocolo burst 40 ms + Bark ponderado en sibilantes integrado en `src/dsp.c`.)*
+- [x] **Lisker, L., & Abramson, A. S. (1964).** *A cross-language study of voicing in initial stops.* Word 20(3), 384–422.
+- [x] **Shadle, C. H. (1991).** *The effect of geometry on source mechanisms of fricative consonants.* J. Phonetics 19, 409–424; y **Badin & Fant (1989)** (*Eurospeech 1989*).
+- [x] **Boersma, P. (1993).** *Accurate short-term analysis of F0 and HNR.* IFA Proc. 17, 97–110 (`Proceedings_1993.pdf`). *(Leído completo; $r_a/r_w$ + Viterbi DP integrado en `src/dsp.c`.)*
+- [x] **Morrison, G. S., & Nearey, T. M. (2006).** *A cross-language vowel normalisation procedure.* Canadian Acoustics 34(3), 94–95.
+- [x] **Klatt, D. H. (1980).** *Software for a cascade/parallel formant synthesizer.* JASA 67(3), 971–995. *(Leído completo; sintetizador cascada/paralelo implementado en `src/synth.c`.)*
+- [x] **Hillenbrand, J. et al. (1995).** *Acoustic characteristics of American English vowels.* JASA 97(5), 3099–3111. *(Leído completo; Tabla V usada como benchmark en `tests/test_dsp_phonetics.c`.)*
+- [ ] **Corpus cuantitativo de fricativas del alemán (`/ç, x/`)** (ej. Jassem 1968 / Jannedy & Weirich 2017): `Jongman (2000)` cubre solo inglés y `Badin & Fant (1989)` solo francés (`f, s, ʃ`), así que `ref_cog_hz` y `ref_peak_hz` de `/ç, x/` siguen pendientes de validación empírica en corpus alemán.
+- [ ] **Martínez Celdrán, E., & Fernández Planas, A. M. (2007/2013), Caps. 2 y 4** *(o corpus español con $F_3$ y $F_4$)*: el PDF `27422_Manual de fonetica espanola.pdf` resultó ser solo una muestra editorial del Cap. 1 (pp. 13–30); siguen pendientes valores empíricos de $F_3/F_4$ del español (Bradlow 1995 solo publica $F_1/F_2$).
 
 ### Prioridad MEDIA (complementos de referencia y validación)
 

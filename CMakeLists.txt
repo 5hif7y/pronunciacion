@@ -23,6 +23,7 @@ pkg_check_modules(PORTAUDIO REQUIRED portaudio-2.0)
 add_library(pron_core STATIC
     src/dsp.c
     src/phonetics.c
+    src/synth.c
     src/ctc_align.c
     src/align_model.c
     src/audio_io.c

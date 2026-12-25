@@ -2,6 +2,7 @@
 #include "ctc_align.h"
 #include "dsp.h"
 #include "phonetics.h"
+#include "synth.h"
 
 #include <assert.h>
 #include <math.h>
@@ -168,7 +169,7 @@ static void test_l1_to_l2_calibration_and_judge(void) {
     assert(phon_get_target_count(LANG_GERMAN) == 22);
 
     /* Test negative VOT (Spanish pre-voicing / voicing lead, Lisker & Abramson 1964) */
-    const L2TargetNorm *zh_p = phon_get_target(LANG_MANDARIN, 5); /* unaspirated /p,t,k/ */
+    const L2TargetNorm *zh_p = phon_get_target(LANG_MANDARIN, 7); /* unaspirated /p,t,k/ */
     assert(strcmp(zh_p->ipa, "p") == 0);
     memset(&obs, 0, sizeof(obs));
     obs.vot_ms = -95.0;
@@ -194,8 +195,8 @@ static void test_dynamic_chao_tone_judge(void) {
     AcousticAnalysis a = dsp_analyze_segment(sig, n, sr, 0.0, 0.3, 5000.0);
     assert(a.pitch_contour.count_voiced >= 7);
 
-    const L2TargetNorm *t2 = phon_get_target(LANG_MANDARIN, 7); /* Tono 2 [35] */
-    const L2TargetNorm *t4 = phon_get_target(LANG_MANDARIN, 9); /* Tono 4 [51] */
+    const L2TargetNorm *t2 = phon_get_target(LANG_MANDARIN, 9);  /* Tono 2 [35] */
+    const L2TargetNorm *t4 = phon_get_target(LANG_MANDARIN, 11); /* Tono 4 [51] */
     assert(strcmp(t2->ipa, "35") == 0);
     assert(strcmp(t4->ipa, "51") == 0);
 
@@ -277,12 +278,92 @@ static void test_vad_and_f2_prime(void) {
     assert(fabs(f2p_u - 961.0) < 1.0);
 }
 
+static void test_boersma_hillenbrand_and_klatt(void) {
+    printf("[TEST] Boersma (1993) AM Pitch, Hillenbrand (1995) VTL & Klatt (1980) Closed-Loop...\n");
+    const int sr = 16000;
+
+    /* 1. Boersma (1993) Fig. 1 AM signal: 140 Hz modulating 280 Hz carrier -> must detect 140 Hz */
+    const size_t n_am = 3200;
+    float *am = (float *)calloc(n_am, sizeof(float));
+    for (size_t i = 0; i < n_am; i++) {
+        double t = (double)i / (double)sr;
+        am[i] = (float)((1.0 + 0.35 * sin(2.0 * M_PI * 140.0 * t)) * sin(2.0 * M_PI * 280.0 * t));
+    }
+    PitchResult pr_am = dsp_extract_pitch_ac(am, n_am, sr, 75.0, 400.0);
+    printf("       Boersma AM (140 Hz mod / 280 Hz carr) -> F0 = %.2f Hz (voiced=%d)\n",
+           pr_am.f0_hz, pr_am.voiced);
+    assert(pr_am.voiced == 1 && fabs(pr_am.f0_hz - 140.0) < 4.0);
+    free(am);
+
+    /* 2. Hillenbrand (1995) Table V VTL benchmark (Men vs Women vs Children) */
+    SpeakerProfile p_m, p_w, p_c;
+    phon_profile_init_default(&p_m);
+    phon_profile_init_default(&p_w);
+    phon_profile_init_default(&p_c);
+    /* Calibrate with /i, a, u/ means from Hillenbrand Table V */
+    phon_profile_set_l1_vowel_ex(&p_m, 0, 342, 2322, 3000, 3657);
+    phon_profile_set_l1_vowel_ex(&p_m, 2, 768, 1333, 2522, 3687);
+    phon_profile_set_l1_vowel_ex(&p_m, 4, 378,  997, 2343, 3357);
+
+    phon_profile_set_l1_vowel_ex(&p_w, 0, 437, 2761, 3372, 4352);
+    phon_profile_set_l1_vowel_ex(&p_w, 2, 936, 1551, 2815, 4299);
+    phon_profile_set_l1_vowel_ex(&p_w, 4, 459, 1105, 2735, 4115);
+
+    phon_profile_set_l1_vowel_ex(&p_c, 0, 452, 3081, 3702, 4572);
+    phon_profile_set_l1_vowel_ex(&p_c, 2, 1002, 1688, 2950, 4307);
+    phon_profile_set_l1_vowel_ex(&p_c, 4, 494, 1345, 2988, 4276);
+
+    printf("       Hillenbrand VTL_LS: M=%.2f cm, W=%.2f cm, C=%.2f cm\n",
+           p_m.vtl_cm, p_w.vtl_cm, p_c.vtl_cm);
+    assert(p_m.vtl_cm > 16.5 && p_m.vtl_cm < 18.5);
+    assert(p_w.vtl_cm > 14.0 && p_w.vtl_cm < 16.0);
+    assert(p_c.vtl_cm > 13.0 && p_c.vtl_cm < 15.0);
+    assert(p_m.vtl_cm > p_w.vtl_cm && p_w.vtl_cm > p_c.vtl_cm);
+
+    /* 3. Klatt (1980) closed-loop test: synthesize German /y:/ and Mandarin Tone 2 [35]
+     *    for a calibrated speaker and verify our DSP + Judge scores them as PASS */
+    SpeakerProfile prof;
+    phon_profile_init_default(&prof);
+    const L2TargetNorm *de_y = phon_get_target(LANG_GERMAN, 0);
+    AudioBuffer buf;
+    memset(&buf, 0, sizeof(buf));
+    assert(synth_target_reference(&prof, de_y, sr, &buf) == 0);
+    assert(buf.num_frames > 1600);
+
+    AcousticAnalysis a_y = dsp_analyze_segment(buf.samples, buf.num_frames, sr, 0.04, buf.duration - 0.04, 5000.0);
+    JudgeResult jr_y = phon_judge_production(&prof, de_y, &a_y);
+    printf("       Klatt closed-loop German /y:/ -> F1=%.0f F2=%.0f F3=%.0f | score=%.1f pass=%d\n",
+           a_y.formants.freq[0], a_y.formants.freq[1], a_y.formants.freq[2], jr_y.score_0_100, jr_y.pass);
+    assert(jr_y.pass == 1 && jr_y.score_0_100 > 80.0);
+    audio_free(&buf);
+
+    const L2TargetNorm *zh_t2 = phon_get_target(LANG_MANDARIN, 9);
+    assert(synth_target_reference(&prof, zh_t2, sr, &buf) == 0);
+    AcousticAnalysis a_t2 = dsp_analyze_segment(buf.samples, buf.num_frames, sr, 0.03, buf.duration - 0.03, 5000.0);
+    JudgeResult jr_t2 = phon_judge_production(&prof, zh_t2, &a_t2);
+    printf("       Klatt closed-loop Mandarin T2 [35] -> score=%.1f pass=%d (%s)\n",
+           jr_t2.score_0_100, jr_t2.pass, jr_t2.feedback);
+    assert(jr_t2.pass == 1 && jr_t2.score_0_100 > 80.0);
+    audio_free(&buf);
+
+    /* 4. Forrest (1988) weighted Bark sibilant moments & stop burst moments smoke test */
+    float *sib = (float *)calloc(1600, sizeof(float));
+    for (size_t i = 0; i < 1600; i++) sib[i] = sinf((float)(2.0 * M_PI * 6000.0 * (double)i / (double)sr));
+    SpectralMoments mb = dsp_spectral_moments_bark(sib, 1600, sr, 500.0, 7500.0);
+    SpectralMoments mburst = dsp_stop_burst_moments(sib, 1600, sr);
+    printf("       Forrest Bark CoG(6kHz)=%.2f Bk | Burst linear CoG=%.0f Hz\n", mb.cog, mburst.cog);
+    assert(mb.cog > 18.0 && mb.cog < 21.0);
+    assert(fabs(mburst.cog - 6000.0) < 100.0);
+    free(sib);
+}
+
 int main(void) {
     test_fft_and_moments();
     test_burg_formants_and_pitch();
     test_l1_to_l2_calibration_and_judge();
     test_dynamic_chao_tone_judge();
     test_vad_and_f2_prime();
+    test_boersma_hillenbrand_and_klatt();
     test_ctc_forced_aligner();
     test_align_model();
     printf("ALL C11 TESTS PASSED!\n");

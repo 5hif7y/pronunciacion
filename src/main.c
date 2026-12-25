@@ -3,6 +3,7 @@
 #include "audio_io.h"
 #include "dsp.h"
 #include "phonetics.h"
+#include "synth.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -51,6 +52,7 @@ typedef struct {
     NuiFont *font_fallback;
 
     AudioBuffer audio;
+    AudioBuffer ref_synth;
     AudioPlayer *player;
     float peaks[PEAK_BINS];
     int has_audio;
@@ -912,10 +914,10 @@ static void draw_frame(AppState *app) {
                  app->profile.s_cog_hz, app->profile.f0_min_hz, app->profile.f0_max_hz);
         nui_ui_label_ex(ui, prof_lbl, app->font_small, COL_GREEN, NUI_UI_ALIGN_LEFT);
 
-        /* 2. Target L2 selection + 1-click Record & Judge */
+        /* 2. Target L2 selection + Listen Target (Klatt) + 1-click Record & Judge */
         const char *langs[2] = { "Chino Mandarin", "Aleman" };
-        int lang_w[3] = { 145, 0, 155 };
-        nui_ui_row(ui, 3, lang_w, 26);
+        int lang_w[4] = { 130, 0, 115, 135 };
+        nui_ui_row(ui, 4, lang_w, 26);
         if (nui_ui_select(ui, "lang_sel", langs, 2, &app->target_lang)) {
             app->target_idx = 0;
             app->hist_count = 0;
@@ -927,6 +929,15 @@ static void draw_frame(AppState *app) {
         }
         if (nui_ui_select(ui, "target_sel", t_labels, n_targets, &app->target_idx)) {
             app->hist_count = 0;
+        }
+        if (nui_ui_button(ui, "Escuchar Obj.")) {
+            const L2TargetNorm *t = phon_get_target((TargetLanguage)app->target_lang, app->target_idx);
+            if (t && synth_target_reference(&app->profile, t, 16000, &app->ref_synth) == 0) {
+                audio_player_play(app->player, &app->ref_synth, 0.0, app->ref_synth.duration);
+                snprintf(app->status_msg, sizeof(app->status_msg),
+                         "Sintesis Klatt personalizada para /%s/ (alpha=%.2f)",
+                         t->ipa, app->profile.alpha_nearey);
+            }
         }
         if (nui_ui_button_ex(ui, "Grabar y Evaluar", NUI_UI_BUTTON_PRIMARY, NULL)) {
             if (audio_record_mic(16000, 2.0, &app->audio) == 0) {
@@ -1288,6 +1299,7 @@ int main(int argc, char **argv) {
 
     nui_gapbuf_destroy(app.trans_buf);
     audio_player_destroy(app.player);
+    audio_free(&app.ref_synth);
     audio_free(&app.audio);
     nui_ui_destroy(ui);
     if (f_reg) nui_gfx_free_font(f_reg);

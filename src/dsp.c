@@ -272,6 +272,178 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
     return res;
 }
 
+/* Weighted Bark-scale spectral moments per Forrest et al. (1988):
+ * weights each bin by (b_k - b_{k-1}) * P(k) (98.3% M / 95.0% F sibilant discrimination). */
+SpectralMoments dsp_spectral_moments_bark(const float *samples, size_t n, int sample_rate,
+                                          double min_hz, double max_hz) {
+    SpectralMoments res;
+    memset(&res, 0, sizeof(res));
+    if (!samples || n < 16 || sample_rate <= 0) return res;
+
+    size_t win_n = (size_t)round(0.040 * (double)sample_rate);
+    if (win_n > n) win_n = n;
+    size_t offset = (n - win_n) / 2;
+    size_t nfft = next_pow2(win_n < 512 ? 512 : win_n);
+    if (nfft > 65536) nfft = 65536;
+    size_t half = nfft / 2;
+
+    double *win = (double *)calloc(win_n, sizeof(double));
+    DspComplex *fft = (DspComplex *)calloc(nfft, sizeof(DspComplex));
+    if (!win || !fft) { free(win); free(fft); return res; }
+
+    double mean = 0.0;
+    for (size_t i = 0; i < win_n; i++) mean += (double)samples[offset + i];
+    mean /= (double)win_n;
+    for (size_t i = 0; i < win_n; i++) win[i] = (double)samples[offset + i] - mean;
+    dsp_window_hamming(win, win_n);
+    for (size_t i = 0; i < win_n; i++) fft[i].re = win[i];
+    dsp_fft(fft, nfft, 0);
+
+    double df = (double)sample_rate / (double)nfft;
+    if (max_hz <= 0.0 || max_hz > 0.5 * sample_rate) max_hz = 0.5 * sample_rate;
+    if (min_hz < 0.0) min_hz = 0.0;
+
+    double total_p = 0.0, m1 = 0.0;
+    for (size_t k = 1; k <= half; k++) {
+        double f = (double)k * df;
+        if (f < min_hz || f > max_hz) continue;
+        double f_prev = (double)(k - 1) * df;
+        double bk = (26.81 * f) / (1960.0 + f) - 0.53;
+        double bk_prev = (f_prev > 0.0) ? ((26.81 * f_prev) / (1960.0 + f_prev) - 0.53) : 0.0;
+        double db = bk - bk_prev;
+        if (db <= 0.0) continue;
+        double p = (fft[k].re * fft[k].re + fft[k].im * fft[k].im) * db;
+        total_p += p;
+        m1 += bk * p;
+    }
+
+    if (total_p > 1e-20) {
+        m1 /= total_p;
+        double m2 = 0.0, m3 = 0.0, m4 = 0.0;
+        for (size_t k = 1; k <= half; k++) {
+            double f = (double)k * df;
+            if (f < min_hz || f > max_hz) continue;
+            double f_prev = (double)(k - 1) * df;
+            double bk = (26.81 * f) / (1960.0 + f) - 0.53;
+            double bk_prev = (f_prev > 0.0) ? ((26.81 * f_prev) / (1960.0 + f_prev) - 0.53) : 0.0;
+            double db = bk - bk_prev;
+            if (db <= 0.0) continue;
+            double p = ((fft[k].re * fft[k].re + fft[k].im * fft[k].im) * db) / total_p;
+            double d = bk - m1;
+            double d2 = d * d;
+            m2 += d2 * p;
+            m3 += d2 * d * p;
+            m4 += d2 * d2 * p;
+        }
+        res.cog = m1;
+        res.std_dev = sqrt(m2 > 0.0 ? m2 : 0.0);
+        if (res.std_dev > 1e-9) {
+            double sd3 = res.std_dev * res.std_dev * res.std_dev;
+            double sd4 = sd3 * res.std_dev;
+            res.skewness = m3 / sd3;
+            res.kurtosis = m4 / sd4 - 3.0;
+        }
+    }
+
+    free(win);
+    free(fft);
+    return res;
+}
+
+/* Stop-burst linear spectral moments over the first 40 ms (Forrest et al. 1988):
+ * 1st-order high-pass ~70 Hz + first differencing + up to 4 Hamming 20 ms windows (10 ms hop). */
+SpectralMoments dsp_stop_burst_moments(const float *samples, size_t n, int sample_rate) {
+    SpectralMoments res;
+    memset(&res, 0, sizeof(res));
+    if (!samples || n < 32 || sample_rate <= 0) return res;
+
+    size_t max_len = (size_t)round(0.050 * (double)sample_rate);
+    size_t use_n = n < max_len ? n : max_len;
+    double *hp = (double *)calloc(use_n, sizeof(double));
+    if (!hp) return res;
+
+    /* High-pass 70 Hz (1st-order RC) + first differencing (Forrest 1988) */
+    double rc = 1.0 / (2.0 * M_PI * 70.0);
+    double dt = 1.0 / (double)sample_rate;
+    double a_hp = rc / (rc + dt);
+    double prev_x = (double)samples[0], prev_y = 0.0;
+    for (size_t i = 0; i < use_n; i++) {
+        double x = (double)samples[i];
+        double y = a_hp * (prev_y + x - prev_x);
+        prev_x = x;
+        prev_y = y;
+        hp[i] = y;
+    }
+    for (size_t i = use_n - 1; i >= 1; i--) hp[i] = hp[i] - hp[i - 1];
+
+    size_t win_n = (size_t)round(0.020 * (double)sample_rate);
+    size_t hop_n = (size_t)round(0.010 * (double)sample_rate);
+    if (win_n > use_n) win_n = use_n;
+    if (hop_n < 1) hop_n = 1;
+
+    size_t nfft = next_pow2(win_n < 512 ? 512 : win_n);
+    size_t half = nfft / 2;
+    double *win = (double *)calloc(win_n, sizeof(double));
+    DspComplex *fft = (DspComplex *)calloc(nfft, sizeof(DspComplex));
+    double *avg_p = (double *)calloc(half + 1, sizeof(double));
+    if (!win || !fft || !avg_p) {
+        free(hp); free(win); free(fft); free(avg_p);
+        return res;
+    }
+
+    int nf = 0;
+    for (int f = 0; f < 4; f++) {
+        size_t off = (size_t)f * hop_n;
+        if (off + win_n > use_n) {
+            if (nf == 0) off = 0;
+            else break;
+        }
+        memcpy(win, hp + off, win_n * sizeof(double));
+        dsp_window_hamming(win, win_n);
+        memset(fft, 0, nfft * sizeof(DspComplex));
+        for (size_t i = 0; i < win_n; i++) fft[i].re = win[i];
+        dsp_fft(fft, nfft, 0);
+        for (size_t k = 1; k <= half; k++) {
+            avg_p[k] += fft[k].re * fft[k].re + fft[k].im * fft[k].im;
+        }
+        nf++;
+    }
+
+    double df = (double)sample_rate / (double)nfft;
+    double total_p = 0.0, m1 = 0.0, max_p = -1.0;
+    for (size_t k = 1; k <= half; k++) {
+        double f = (double)k * df;
+        double p = avg_p[k] / (double)nf;
+        total_p += p;
+        m1 += f * p;
+        if (p > max_p) { max_p = p; res.peak_hz = f; }
+    }
+    if (total_p > 1e-20) {
+        m1 /= total_p;
+        double m2 = 0.0, m3 = 0.0, m4 = 0.0;
+        for (size_t k = 1; k <= half; k++) {
+            double f = (double)k * df;
+            double p = (avg_p[k] / (double)nf) / total_p;
+            double d = f - m1;
+            double d2 = d * d;
+            m2 += d2 * p;
+            m3 += d2 * d * p;
+            m4 += d2 * d2 * p;
+        }
+        res.cog = m1;
+        res.std_dev = sqrt(m2 > 0.0 ? m2 : 0.0);
+        if (res.std_dev > 1e-9) {
+            double sd3 = res.std_dev * res.std_dev * res.std_dev;
+            double sd4 = sd3 * res.std_dev;
+            res.skewness = m3 / sd3;
+            res.kurtosis = m4 / sd4 - 3.0;
+        }
+    }
+
+    free(hp); free(win); free(fft); free(avg_p);
+    return res;
+}
+
 /* Burg's method for AR/LPC coefficients (matches Praat NUMburg).
  * Returns mean squared prediction error.
  * Output a_out[0..order-1] holds a_1..a_p such that A(z) = 1 + sum_{k=1..p} a_k z^{-k}. */
@@ -642,8 +814,149 @@ FormantResult dsp_extract_formants_burg(const float *samples, size_t n, int samp
     return best_res;
 }
 
-/* TODO(biblio): Validar parametros de piso de silencio, costo de salto de octava
- * y ventana de autocorrelacion con Boersma (1993) [docs/textos-adeudados.md #2]. */
+/* Analytic normalized autocorrelation of a Hann window (Boersma 1993, Eq. 8):
+ * r_w(tau) = (1 - u)*(2/3 + 1/3*cos(2*pi*u)) + 1/(2*pi)*sin(2*pi*u), where u = tau / T. */
+static double hann_window_ac(double u) {
+    if (u <= 0.0) return 1.0;
+    if (u >= 1.0) return 1e-6;
+    double val = (1.0 - u) * (2.0 / 3.0 + (1.0 / 3.0) * cos(2.0 * M_PI * u))
+                 + (1.0 / (2.0 * M_PI)) * sin(2.0 * M_PI * u);
+    return (val > 1e-4) ? val : 1e-4;
+}
+
+typedef struct {
+    double f0_hz;    /* 0.0 = unvoiced candidate */
+    double strength; /* R_voiced or R_unvoiced (Boersma 1993, Eqs. 23-24) */
+} PitchCandidate;
+
+/* Extract up to 4 pitch candidates for a single frame using Boersma (1993) Eqs. 5-9, 23-24:
+ * - Window length T >= 3 / min_f0 (minimum 3 periods)
+ * - Bias correction r_x(tau) = r_a(tau) / r_w(tau) for tau <= T/2
+ * - SilenceThreshold & VoicingThreshold for unvoiced candidate
+ * - OctaveCost favoring shorter lags (higher F0) against subharmonic/formant errors. */
+static int extract_pitch_candidates_boersma(const float *samples, size_t n, int sample_rate,
+                                            double min_f0, double max_f0, double global_peak,
+                                            PitchCandidate cands[4]) {
+    const double voicing_thresh = 0.42;
+    const double silence_thresh = 0.03;
+    const double octave_cost    = 0.01;
+
+    cands[0].f0_hz = 0.0;
+    cands[0].strength = voicing_thresh + 2.0;
+    int n_cands = 1;
+
+    if (!samples || n < 64 || sample_rate <= 0) return n_cands;
+
+    double mean = 0.0;
+    for (size_t i = 0; i < n; i++) mean += (double)samples[i];
+    mean /= (double)n;
+
+    double local_peak = 0.0;
+    double *x = (double *)malloc(n * sizeof(double));
+    if (!x) return n_cands;
+    for (size_t i = 0; i < n; i++) {
+        double v = (double)samples[i] - mean;
+        if (fabs(v) > local_peak) local_peak = fabs(v);
+        x[i] = v;
+    }
+
+    if (global_peak < 1e-9) global_peak = local_peak;
+    double rel_peak = (global_peak > 1e-9) ? (local_peak / global_peak) : 0.0;
+    double sil_pen = 2.0 - rel_peak / (silence_thresh * (1.0 + voicing_thresh));
+    if (sil_pen < 0.0) sil_pen = 0.0;
+    cands[0].strength = voicing_thresh + sil_pen; /* Eq. 23 */
+
+    if (local_peak < 1e-6) {
+        free(x);
+        return n_cands;
+    }
+
+    dsp_window_hann(x, n);
+
+    size_t min_lag = (size_t)floor((double)sample_rate / max_f0);
+    size_t max_lag = (size_t)ceil((double)sample_rate / min_f0);
+    size_t half_n  = n / 2;
+    if (min_lag < 2) min_lag = 2;
+    if (max_lag > half_n) max_lag = half_n;
+    if (max_lag <= min_lag + 2) {
+        free(x);
+        return n_cands;
+    }
+
+    /* Fast FFT autocorrelation (Boersma 1993 Steps 3.5-3.9: zero-pad >= n/2 to pow2) */
+    size_t nfft = next_pow2(n + max_lag + 2);
+    DspComplex *fft = (DspComplex *)calloc(nfft, sizeof(DspComplex));
+    double *rx = (double *)calloc(max_lag + 2, sizeof(double));
+    if (!fft || !rx) {
+        free(x); free(fft); free(rx);
+        return n_cands;
+    }
+
+    for (size_t i = 0; i < n; i++) fft[i].re = x[i];
+    dsp_fft(fft, nfft, 0);
+    for (size_t k = 0; k < nfft; k++) {
+        double p = fft[k].re * fft[k].re + fft[k].im * fft[k].im;
+        fft[k].re = p;
+        fft[k].im = 0.0;
+    }
+    dsp_fft(fft, nfft, 1);
+
+    double r0 = fft[0].re;
+    if (r0 <= 1e-12) {
+        free(x); free(fft); free(rx);
+        return n_cands;
+    }
+
+    for (size_t lag = min_lag - 1; lag <= max_lag + 1; lag++) {
+        double ra = fft[lag].re / r0;
+        double rw = hann_window_ac((double)lag / (double)n);
+        double val = ra / rw; /* Eq. 9: unbiased autocorrelation */
+        if (val > 1.0) val = 1.0 / val;
+        rx[lag] = val;
+    }
+
+    /* Collect top-3 local peaks ranked by Boersma Eq. 24 (r_x - OctaveCost * log2(min_f0 * tau)) */
+    PitchCandidate voiced_top[3] = {{0, -1e9}, {0, -1e9}, {0, -1e9}};
+    for (size_t lag = min_lag; lag <= max_lag; lag++) {
+        if (rx[lag] > rx[lag - 1] && rx[lag] >= rx[lag + 1] && rx[lag] > 0.20) {
+            double y0 = rx[lag - 1], y1 = rx[lag], y2 = rx[lag + 1];
+            double denom = (y0 - 2.0 * y1 + y2);
+            double delta = (fabs(denom) > 1e-12) ? 0.5 * (y0 - y2) / denom : 0.0;
+            if (delta < -0.5) delta = -0.5;
+            if (delta > 0.5) delta = 0.5;
+            double exact_lag = (double)lag + delta;
+            double peak_val = y1 - 0.25 * (y0 - y2) * delta;
+            if (peak_val > 1.0) peak_val = 1.0;
+
+            double tau_sec = exact_lag / (double)sample_rate;
+            double f0 = 1.0 / tau_sec;
+            if (f0 < min_f0 || f0 > max_f0) continue;
+
+            double r_score = peak_val - octave_cost * log2(min_f0 * tau_sec);
+            for (int k = 0; k < 3; k++) {
+                if (r_score > voiced_top[k].strength) {
+                    for (int m = 2; m > k; m--) voiced_top[m] = voiced_top[m - 1];
+                    voiced_top[k].f0_hz = f0;
+                    voiced_top[k].strength = r_score;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int k = 0; k < 3; k++) {
+        if (voiced_top[k].f0_hz > 0.0) {
+            cands[n_cands++] = voiced_top[k];
+        }
+    }
+
+    free(x);
+    free(fft);
+    free(rx);
+    return n_cands;
+}
+
+/* Extract pitch F0 via Boersma (1993) unbiased normalized autocorrelation (r_a / r_w) */
 PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate,
                                  double min_f0, double max_f0) {
     PitchResult res = {0.0, 0.0, 0};
@@ -651,116 +964,126 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
     if (min_f0 <= 20.0) min_f0 = 75.0;
     if (max_f0 <= min_f0) max_f0 = 500.0;
 
-    size_t win_n = (size_t)round(0.060 * (double)sample_rate);
+    /* Boersma (1993) Step 3.1: window >= 3 periods of min_f0 */
+    size_t win_n = (size_t)ceil(3.0 * (double)sample_rate / min_f0);
+    if (win_n < (size_t)round(0.050 * (double)sample_rate))
+        win_n = (size_t)round(0.050 * (double)sample_rate);
     if (win_n > n) win_n = n;
     size_t offset = (n - win_n) / 2;
 
-    size_t min_lag = (size_t)floor((double)sample_rate / max_f0);
-    size_t max_lag = (size_t)ceil((double)sample_rate / min_f0);
-    if (min_lag < 2) min_lag = 2;
-    if (max_lag >= win_n - 2) max_lag = win_n - 3;
-    if (max_lag <= min_lag) return res;
-
-    double *x = (double *)malloc(win_n * sizeof(double));
-    double *ac = (double *)calloc(max_lag + 2, sizeof(double));
-    if (!x || !ac) {
-        free(x); free(ac);
-        return res;
+    double global_peak = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        double v = fabs((double)samples[i]);
+        if (v > global_peak) global_peak = v;
     }
 
-    double mean = 0.0;
-    for (size_t i = 0; i < win_n; i++) mean += (double)samples[offset + i];
-    mean /= (double)win_n;
-    for (size_t i = 0; i < win_n; i++) x[i] = (double)samples[offset + i] - mean;
-    dsp_window_hann(x, win_n);
-
-    double r0 = 0.0;
-    for (size_t i = 0; i < win_n; i++) r0 += x[i] * x[i];
-    if (r0 <= 1e-12) {
-        free(x); free(ac);
-        return res;
+    PitchCandidate cands[4];
+    int nc = extract_pitch_candidates_boersma(samples + offset, win_n, sample_rate,
+                                              min_f0, max_f0, global_peak, cands);
+    int best = 0;
+    for (int i = 1; i < nc; i++) {
+        if (cands[i].strength > cands[best].strength) best = i;
     }
-
-    size_t best_lag = 0;
-    double best_val = -1.0;
-    for (size_t lag = min_lag; lag <= max_lag; lag++) {
-        double sum = 0.0;
-        for (size_t i = 0; i + lag < win_n; i++) {
-            sum += x[i] * x[i + lag];
-        }
-        double norm = sum / r0;
-        ac[lag] = norm;
-        if (norm > best_val) {
-            best_val = norm;
-            best_lag = lag;
-        }
-    }
-
-    if (best_lag > min_lag && best_lag < max_lag && best_val > 0.35) {
-        double y0 = ac[best_lag - 1];
-        double y1 = ac[best_lag];
-        double y2 = ac[best_lag + 1];
-        double denom = (y0 - 2.0 * y1 + y2);
-        double delta = (fabs(denom) > 1e-12) ? 0.5 * (y0 - y2) / denom : 0.0;
-        if (delta < -0.5) delta = -0.5;
-        if (delta > 0.5) delta = 0.5;
-        double exact_lag = (double)best_lag + delta;
-        res.f0_hz = (double)sample_rate / exact_lag;
-        res.voicing_strength = best_val;
+    if (best > 0 && cands[best].f0_hz > 0.0) {
+        res.f0_hz = cands[best].f0_hz;
+        res.voicing_strength = cands[best].strength;
         res.voiced = 1;
     }
-
-    free(x);
-    free(ac);
     return res;
 }
 
-/* Extract time-normalized F0(tau) contour (Chao 1930) with octave-jump correction
- * to mitigate creaky-voice halving errors in Mandarin Tone 3 [214]. */
+/* Extract time-normalized F0(tau) contour using Boersma (1993) multi-candidate Viterbi DP
+ * (Eqs. 23, 24, 26, 27) — robust against octave jumps and Mandarin Tone 3 creaky voice. */
 PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sample_rate,
                                        double min_f0, double max_f0) {
     PitchContour pc;
     memset(&pc, 0, sizeof(pc));
     if (!samples || n < 64 || sample_rate <= 0) return pc;
-    if (min_f0 <= 20.0) min_f0 = 75.0;
+    if (min_f0 <= 20.0) min_f0 = 50.0; /* Allow creaky Tone 3 down to 50 Hz (Boersma 1993) */
     if (max_f0 <= min_f0) max_f0 = 500.0;
 
-    size_t win_n = (size_t)round(0.045 * (double)sample_rate);
+    size_t win_n = (size_t)ceil(3.0 * (double)sample_rate / min_f0);
     if (win_n > n) win_n = n;
 
-    double valid_f0[PRON_CONTOUR_POINTS];
-    int n_valid = 0;
+    double global_peak = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        double v = fabs((double)samples[i]);
+        if (v > global_peak) global_peak = v;
+    }
+
+    PitchCandidate cands[PRON_CONTOUR_POINTS][4];
+    int ncands[PRON_CONTOUR_POINTS];
 
     for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
-        /* Sample from 10% to 90% of the segment to avoid consonant edge perturbations */
+        /* Sample from 10% to 90% to avoid post-stop +10-15% F0 perturbation (Stevens 1998 Sec. 8.4) */
         double frac = 0.10 + 0.80 * ((double)i / (double)(PRON_CONTOUR_POINTS - 1));
         size_t center = (size_t)round(frac * (double)n);
         size_t off = (center > win_n / 2) ? (center - win_n / 2) : 0;
         if (off + win_n > n) off = n - win_n;
+        ncands[i] = extract_pitch_candidates_boersma(samples + off, win_n, sample_rate,
+                                                     min_f0, max_f0, global_peak, cands[i]);
+    }
 
-        PitchResult pr = dsp_extract_pitch_ac(samples + off, win_n, sample_rate, min_f0, max_f0);
-        if (pr.voiced && pr.f0_hz > 0.0) {
-            pc.f0_hz[i] = pr.f0_hz;
+    /* Viterbi DP (Boersma 1993, Eqs. 26-27) */
+    const double vuv_cost = 0.18;
+    const double oct_jump_cost = 0.25;
+    double dp[PRON_CONTOUR_POINTS][4];
+    int back[PRON_CONTOUR_POINTS][4];
+
+    for (int c = 0; c < ncands[0]; c++) {
+        dp[0][c] = -cands[0][c].strength;
+        back[0][c] = 0;
+    }
+
+    for (int t = 1; t < PRON_CONTOUR_POINTS; t++) {
+        for (int c = 0; c < ncands[t]; c++) {
+            double best_cost = 1e18;
+            int best_prev = 0;
+            double f_cur = cands[t][c].f0_hz;
+            for (int p = 0; p < ncands[t - 1]; p++) {
+                double f_prev = cands[t - 1][p].f0_hz;
+                double tcost = 0.0;
+                if (f_prev == 0.0 && f_cur == 0.0) {
+                    tcost = 0.0;
+                } else if (f_prev == 0.0 || f_cur == 0.0) {
+                    tcost = vuv_cost;
+                } else {
+                    tcost = oct_jump_cost * fabs(log2(f_prev / f_cur));
+                }
+                double cand_cost = dp[t - 1][p] + tcost - cands[t][c].strength;
+                if (cand_cost < best_cost) {
+                    best_cost = cand_cost;
+                    best_prev = p;
+                }
+            }
+            dp[t][c] = best_cost;
+            back[t][c] = best_prev;
+        }
+    }
+
+    int best_last = 0;
+    for (int c = 1; c < ncands[PRON_CONTOUR_POINTS - 1]; c++) {
+        if (dp[PRON_CONTOUR_POINTS - 1][c] < dp[PRON_CONTOUR_POINTS - 1][best_last]) {
+            best_last = c;
+        }
+    }
+
+    int path[PRON_CONTOUR_POINTS];
+    path[PRON_CONTOUR_POINTS - 1] = best_last;
+    for (int t = PRON_CONTOUR_POINTS - 2; t >= 0; t--) {
+        path[t] = back[t + 1][path[t + 1]];
+    }
+
+    int n_valid = 0;
+    for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
+        double f = cands[i][path[i]].f0_hz;
+        if (f > 0.0) {
+            pc.f0_hz[i] = f;
             pc.voiced[i] = 1;
-            valid_f0[n_valid++] = pr.f0_hz;
+            n_valid++;
         }
     }
     pc.count_voiced = n_valid;
-
-    /* Octave-jump filter relative to contour median */
-    if (n_valid >= 3) {
-        double med = median_of(valid_f0, n_valid);
-        for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
-            if (!pc.voiced[i]) continue;
-            double f = pc.f0_hz[i];
-            if (f < 0.58 * med && (2.0 * f) <= max_f0) {
-                pc.f0_hz[i] = 2.0 * f;
-            } else if (f > 1.72 * med && (0.5 * f) >= min_f0) {
-                pc.f0_hz[i] = 0.5 * f;
-            }
-        }
-    }
-
     return pc;
 }
 

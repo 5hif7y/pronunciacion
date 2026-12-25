@@ -1,6 +1,6 @@
 # Resumen Técnico de la Bibliografía Digerida
 
-Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia, algoritmos implementables en C11, advertencias físicas/estadísticas e implicancias directas para [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) y [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c), extraída de los **25 textos distintos** incorporados en `refs/biblio/` (22 papers/monografías leídos completos + los 3 libros clásicos escaneados verificados en todos sus capítulos clave).
+Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia, algoritmos implementables en C11, advertencias físicas/estadísticas e implicancias directas para [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c), [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c) y [`src/synth.c`](file:///home/shifty/DEV/pronunciacion/src/synth.c), extraída de los **39 textos distintos** incorporados en `refs/biblio/`.
 
 ---
 
@@ -8,10 +8,10 @@ Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia
 
 | Grupo | Textos leídos / inspeccionados | Estado |
 |---|---|---|
-| **Acústica física y fuente–filtro** | Fant (1960/1970); Stevens (1998/2000); Chiba & Kajiyama (1941/1958); Shadle (1991) | **Completos en núcleos clave:** Fant completo (328 pp.), Shadle completo, Stevens (Caps. 3, 4, 6 y 8 completos), Chiba & Kajiyama (Caps. XI y XIII completos) |
+| **Acústica física, fuente–filtro y síntesis** | Fant (1960/1970); Stevens (1998/2000); Chiba & Kajiyama (1941/1958); Shadle (1991); Klatt (1980); Fujimura Festschrift (1997: Fant LF, Pierrehumbert, Halle & Stevens, Perkell & Cohen) | **Completos en núcleos clave** |
 | **VTL, perturbación e inversión** | Fitch (1997); Schroeder (1967); Mermelstein (1967); Story (2005) | 4/4 completos |
-| **Normalización y escalas** | Lobanov (1971); Nearey (1978); Traunmüller (1990); Eide & Gish (1996); Wakita (1977); Adank et al. (2004); Barreda & Nearey (2018) | 6/6 papers completos; Nearey (1978) Secs. 3.1 y 4.1–4.4 completas |
-| **Lenguas L1/L2, tonos, fricativas y VOT** | Chao (1930); Bradlow (1995); Pätzold & Simpson (1997); Strange et al. (1996); Mayr & Escudero (2010); Gao et al. (2020); Sussman et al. (1993); Lee & Zee (2003); Jongman et al. (2000); Lisker & Abramson (1964) | 10/10 completos |
+| **Normalización, escalas y pitch** | Lobanov (1971); Nearey (1978); Traunmüller (1990); Eide & Gish (1996); Wakita (1977); Adank et al. (2004); Barreda & Nearey (2018); Morrison & Nearey (2006); Boersma (1993); Hillenbrand et al. (1995) | 10/10 completos |
+| **Lenguas L1/L2, tonos, fricativas y VOT** | Chao (1930); Bradlow (1995); Pätzold & Simpson (1997); Strange et al. (1996); Mayr & Escudero (2010); Gao et al. (2020); Sussman et al. (1993); Lee & Zee (2003); Zee & Lee (2001); Lee (2008); Svantesson (1983); Li & Gu (2015); Li et al. (2009); Hamann (2002); Jongman et al. (2000); Forrest et al. (1988); Badin & Fant (1989); Lisker & Abramson (1964); Martínez Celdrán & Fernández Planas (2013, Cap. 1) | 19/19 procesados |
 
 *(Notas: se deduplicaron 3 variantes idénticas en la carpeta: `barreda2018.pdf`, `uK7p...pdf` y `chao1930-original.pdf`. También se descartó `ishimaru1990.pdf` tras verificar que corresponde a una reseña de patente mecánica de centrífuga de laboratorio en JASA 88(4), p. 2050, sin relación con fonética.)*
 
@@ -184,13 +184,43 @@ $$z = \frac{26.81\,f}{1960 + f} - 0.53 \iff f = 1960\,\frac{z + 0.53}{26.28 - z}
   - 11/14 vocales alemanas cambian su asimilación perceptual según el contexto (hasta $-47\%$ en `/ɪ/` en `[g-k]` vs `[b-p]`). **Calibrar y evaluar inicialmente en contextos bilabiales/alveolares (`/bVt/`, `/dVt/`)** antes de pasar a velares (`/gVk/`).
   - La mera inmersión sin entrenamiento explícito no mejora las vocales redondeadas (Mayr & Escudero: principiantes 50% vs avanzados 59%, n.s. $p=0.514$). Usar el espacio L1 real del usuario para detectar qué vocales L2 caen en escenario *New* (asimilación de categoría única) y focalizar el feedback.
 
-### 3.3 Escala tonal continua de Chao (Chao 1930) y fonética del Mandarín de Beijing (Lee & Zee 2003)
+### 3.3 Escala tonal continua de Chao (Chao 1930), algoritmo de Pitch (Boersma 1993) y Normas Cuantitativas del Mandarín de Beijing (Zee & Lee 2001; Lee & Zee 2003; Svantesson 1983; Li & Gu 2015; Lee 2008; Hamann 2002; Halle & Stevens 1997)
 
-- **Hallazgos articulatorios de Lee & Zee (2003, JIPA 33(1), 109–112):** *(Nota: no publica tablas numéricas de Hz; sigue pendiente un corpus acústico cuantitativo de Beijing para F1–F3 y CoG).*
-  - La serie tradicionalmente llamada "retrofleja" (`sh, zh, ch, r`) en hablantes jóvenes de Beijing es en realidad **apical post-alveolar** (`[ʃ̺, tʃ̺, tʃ̺ʰ, ɹ̺]`), sin curvatura retrofleja extrema.
-  - `[ɤ]` ocurre solo en sílaba abierta y está **ligeramente diptongada (`[ɤ → ʌ]`)**.
-  - **Tono 3 `[214]`** en monosílabos suele realizarse como `[21]` o **`[21] + pausa glotal + [14]`**, validando tolerar frames sordos intermedios en el contorno $F_0(\tau)$.
-- Divide el rango ordinario de habla $[F_{0,\min}, F_{0,\max}]$ (excluyendo extremos emocionales; en práctica percentiles $P_5$ y $P_{95}$) en 4 intervalos iguales (5 niveles $1\text{–}5$):
+- **Normas acústicas de vocales y aproximantes silábicas de Beijing (Zee & Lee 2001, Eurospeech, $n=50$ por sexo, sílabas CV):**
+
+| Sonido | Hombres $F_1 / F_2 / F_3$ (Hz) | Mujeres $F_1 / F_2 / F_3$ (Hz) | Clave diagnóstica |
+|---|---|---|---|
+| `[i]` | `300.4 / 2443.1 / 3384.8` | `401.2 / 3036.8 / 3847.6` | Referencia anterior no redondeada |
+| `[y]` (`ü`) | **`310.1 / 2030.6 / 2418.6`** | `423.8 / 2327.4 / 2999.9` | **$\Delta F_3 = -966\text{ Hz}$ (H) / $-848\text{ Hz}$ (M)** respecto a `[i]` |
+| `[ɤ]` (`e`) | **`441.4 / 1059.3 / 2861.2`** | `426.5 / 1314.4 / 3460.7` | Ligeramente diptongada `[ɤ → ʌ]` en sílaba abierta (Lee & Zee 2003) |
+| `[u]` | `345.2 / 661.3 / 2783.0` | `345.0 / 758.7 / 3308.8` | Posterior cerrada redondeada |
+| `[a]` | `957.0 / 1328.3 / 2813.1` | `1104.0 / 1593.6 / 3188.4` | Abierta central |
+| `[ɹ̩]` (`sī/zī`) | **`396.5 / 1295.9 / 2922.6`** | `376.3 / 1680.3 / 3500.8` | Aproximante silábica apico-alveolar (tras `s, z, c`) |
+| `[ɻ̩]` (`shī/zhī`) | **`411.0 / 1632.5 / 1962.1`** | `392.8 / 1929.0 / 2465.9` | **Caída rótica $\Delta F_3 = -960\text{ Hz}$** respecto a `[ɹ̩]` |
+| `[əɚ]` (`er`) | `654.1/1220.4/2258.3 → 428.3/1434.6/1810.8` | `852.2/1432.8/2925.4 → 443.2/1736.3/2196.2` | Diptongo rótico con caída brusca de $F_3$ |
+
+- **Sibilantes del Mandarín (`/s, ʂ, ɕ/`) y contraste postalveolar (Svantesson 1983; Lee 2008; Li & Gu 2015; Hamann 2002; Halle & Stevens 1997; Li et al. 2009):**
+  - **Articulación (Lee 2008; Lee & Zee 2003):** `/ʂ/` (`sh`) y `/ɕ/` (`x`) comparten el mismo lugar **postalveolar**, pero contrastan en el articulador: `/ʂ/` es **apical** (`[-distributed]`, cavidad sublingual amplia, velarización `[+back]` $\implies$ baja $F_3 < 2500\text{ Hz}$ y acopla un pico visible en $F_2 \approx 1360\text{ Hz}$), mientras `/ɕ/` es **anterodorsal** (`[+distributed]`, dorso palatalizado $\implies$ cero libre en $F_2 \approx 1500\text{ Hz}$ y transición vocálica con **$F_{2,\text{onset}}$ alto $\sim 2150\text{–}2320\text{ Hz}$** incluso ante `/a/`).
+  - **Rangos cuantitativos masculinos (Svantesson 1983, Tabla 1; ratios Li & Gu 2015):**
+    - `/s/`: CoG **$5.17\text{–}7.31\text{ kHz}$**, pico $5\text{–}9\text{ kHz}$, caída abrupta en $3\text{–}5\text{ kHz}$.
+    - `/ɕ/` (`x`): CoG **$4.77\text{–}6.40\text{ kHz}$** (ratio `0.766` vs `/ʦ/`), espectro más compacto (menor $M_2$) y $F_{2,\text{onset}}$ alto.
+    - `/ʂ/` (`sh`): CoG **$2.96\text{–}3.91\text{ kHz}$** (ratio `0.509` vs `/ʦ/`), meseta hasta $2\text{–}3\text{ kHz}$, skewness más positivo ($\approx +1.2$).
+- **Algoritmo de Pitch y Viterbi DP (Boersma 1993, IFA Proc. 17, pp. 97–110):**
+  - Autocorrelación corregida por ventana: $r_x(\tau) = r_a(\tau) / r_w(\tau)$ (con $r_w(\tau)$ de Hanning Ec. 8 o Gaussiana, válido para $\tau < T/2$; longitud de ventana $T \ge 3 / F_{0,\min}$, ej. $60\text{ ms}$ para $F_{0,\min} = 50\text{ Hz}$ en voz *creaky*).
+  - Candidato sordo (Ec. 23): $R_{\text{unv}} = V_{\text{th}} + \max\!\left(0,\, 2 - \frac{\text{local\_peak}/\text{global\_peak}}{S_{\text{th}}(1 + V_{\text{th}})}\right)$ ($V_{\text{th}} = 0.45$, $S_{\text{th}} = 0.03\text{–}0.05$).
+  - Candidatos sonoros (Ec. 24): $R_{\text{v}} = r_x(\tau) - \text{OctaveCost}\cdot\log_2(F_{0,\min}\cdot\tau)$ ($\text{OctaveCost} = 0.01$).
+  - **Viterbi DP (Ec. 26–27):** minimiza $\sum \text{transitionCost}(F_{n-1}, F_n) - \sum R_n$ con `VoicedUnvoicedCost = 0.14–0.20` y `OctaveJumpCost = 0.20–0.35`, rastreando voz *creaky* hasta $16\text{–}50\text{ Hz}$ sin saltos espúreos.
+- **Burst de oclusivas y sibilantes en Bark (Forrest et al. 1988):**
+  - Oclusivas sordas `/p, t, k/`: paso-alto $70\text{ Hz}$ + primera diferencia + 4 ventanas Hamming de $20\text{ ms}$ (paso $10\text{ ms}$) sobre los primeros $40\text{ ms}$ en escala **lineal** usando **M1, M3 y M4** (**92–94% de clasificación cross-gender**).
+  - Sibilantes: escala **Bark ponderada** $(b_k - b_{k-1})P(k)$ eleva la clasificación `/s/` vs `/ʃ/` a **98.3% H / 95.0% M** (principal rasgo: $M_3$ en Bark).
+- **Normalización cross-lingüística (Morrison & Nearey 2006) y Benchmark (Hillenbrand et al. 1995):**
+  - Valida exactamente $\hat{F}_{kv,s} = F_{kv,A}\exp(\bar{G}_{s,B} - \bar{G}_B)$ exigiendo **igual peso por categoría vocálica** en $\bar{G}_s$ y **coherencia de sexo** entre referencia L1 y L2.
+  - Hillenbrand (1995, Tabla V, 45H/48M/46N): $VTL_{\text{LS}}$ = **17.50 cm (H) / 15.03 cm (M) / 14.21 cm (N)**; $\alpha_{W/M} \approx 1.16$, $\alpha_{C/M} \approx 1.25$.
+- **Síntesis de referencia personalizada en C11 (Klatt 1980 + Fant LF 1997 + Pierrehumbert 1997):**
+  - Resonador de 2º orden: $r = e^{-\pi\,BW\cdot T}$, $C = -r^2$, $B = 2r\cos(2\pi F T)$, $A = 1 - B - C$, $y[n] = A x[n] + B y[n-1] + C y[n-2]$.
+  - Antiresonador: $A' = 1/A$, $B' = -B/A$, $C' = -C/A$.
+  - Rama en cascada (`R5..R1`) para vocales/tonos (con acumulador de fase fraccionario para contornos Chao suaves + `RGP`/`RGZ` + primera diferencia de radiación) y rama paralela con signos alternos (`R2'..R6'` + bypass `AB`) para fricativas.
+- **Escala tonal continua de Chao (Chao 1930):** Divide el rango ordinario de habla $[F_{0,\min}, F_{0,\max}]$ (en práctica percentiles $P_5$ y $P_{95}$) en 4 intervalos iguales (5 niveles $1\text{–}5$):
   $$T(f) = 1 + 4 \cdot \frac{\ln(f / F_{0,\min})}{\ln(F_{0,\max} / F_{0,\min})}, \qquad T \in [1, 5]$$
 - **Referencia pedagógica de Chao:** $2\text{ semitonos}$ por paso ($8\text{ semitonos}$ totales $\implies F_{0,\max}/F_{0,\min} = 2^{8/12} \approx 1.587$). Usar $8\text{ st}$ como piso de rango operativo si la calibración L1 en vocales aisladas arroja un rango demasiado plano.
 - **Advertencia Mandarín Tono 3 (`214`):** El mínimo (`1`) suele presentar voz *creaky*/glotalizada donde el tracker de $F_0$ salta una octava hacia abajo; aplicar filtro de saltos de octava antes de proyectar a $T(f)$.

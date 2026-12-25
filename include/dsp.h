@@ -72,6 +72,14 @@ void dsp_preemphasis(double *x, size_t n, int sample_rate, double from_freq_hz);
 SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_rate,
                                      double min_hz, double max_hz);
 
+/* Weighted Bark-scale spectral moments (b_k - b_{k-1})*P(k) for sibilants (Forrest et al. 1988) */
+SpectralMoments dsp_spectral_moments_bark(const float *samples, size_t n, int sample_rate,
+                                          double min_hz, double max_hz);
+
+/* Stop-burst linear spectral moments over first 40 ms (70 Hz HP + first diff + 20 ms Hamming/10 ms hop,
+ * Forrest et al. 1988: M1, M3, M4 give 92-94% cross-gender /p,t,k/ discrimination). */
+SpectralMoments dsp_stop_burst_moments(const float *samples, size_t n, int sample_rate);
+
 /* Burg LPC algorithm (ported from Praat Sound_to_Formant_burg / Marple)
  * Computes LPC coefficients a[0..order-1] (where A(z) = 1 + sum a[k] z^{-(k+1)}) */
 double dsp_burg_lpc(const double *x, size_t n, int order, double *a_out);

@@ -17,36 +17,50 @@ static const double REF_ES_F4[5] = {3700.0, 3550.0, 3500.0, 3450.0, 3400.0 };
 /* CoG reference for alveolar /s/ verified against Jongman et al. (2000) (M1=6133 global, ~7000 W2, peak=6839 Hz) */
 static const double REF_ES_S_COG = 6500.0;
 
-/* Built-in Mandarin Chinese L2 targets
- * Articulation & tones verified with Lee & Zee (2003, JIPA) and Chao (1930).
- * VOT ranges validated with Lisker & Abramson (1964, Table 5 Cantonese & Fig. 8 trimodal norms).
- * TODO(biblio): Lee & Zee (2003) es cualitativo (sin tablas en Hz). Reemplazar estimaciones
- * provisionales de F1..F3 (/y/, /ɤ/) y CoG/pico (/ʂ/, /ɕ/) con corpus cuantitativo de Beijing:
- * Svantesson (1986) y Zee & Lee (2001) [docs/textos-adeudados.md #1]. */
+/* Built-in Mandarin Chinese L2 targets:
+ * - Vowel & syllabic approximant norms verified from Zee & Lee (2001, Eurospeech, Table 1 Beijing male, n=50).
+ * - Sibilant CoG & articulation verified from Svantesson (1983, Table 1), Li & Gu (2015), Lee (2008),
+ *   Hamann (2002) and Halle & Stevens (1997).
+ * - VOT ranges validated with Lisker & Abramson (1964, Table 5 Cantonese & Fig. 8 trimodal norms).
+ * - Tones verified with Chao (1930) and Lee & Zee (2003, JIPA). */
 static const L2TargetNorm MANDARIN_TARGETS[] = {
     {
         .ipa = "y", .label = "Mandarin /y/ (u con dieresis: nu, xu)", .example = "nǚ / xū",
         .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 290.0, .ref_f2 = 1850.0, .ref_f3 = 2250.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .ref_f1 = 310.1, .ref_f2 = 2030.6, .ref_f3 = 2418.6,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.80,
         .f3_weight = 0.90, .is_front_rounded = 1
     },
     {
         .ipa = "ɤ", .label = "Mandarin /ɤ/ (e posterior [ɤ->ʌ]: he, ge)", .example = "hē / gē",
         .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 490.0, .ref_f2 = 1180.0, .ref_f3 = 2500.0,
-        .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .ref_f1 = 441.4, .ref_f2 = 1059.3, .ref_f3 = 2861.2,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0
+    },
+    {
+        .ipa = "ɹ̩", .label = "Mandarin /ɹ̩/ (vocal apical alveolar: si, zi)", .example = "sī / zī",
+        .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 396.5, .ref_f2 = 1295.9, .ref_f3 = 2922.6,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.45, .is_front_rounded = 0
+    },
+    {
+        .ipa = "ɻ̩", .label = "Mandarin /ɻ̩/ (vocal apical postalveolar: shi, zhi)", .example = "shī / zhī",
+        .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 411.0, .ref_f2 = 1632.5, .ref_f3 = 1962.1,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.90, .is_front_rounded = 0
     },
     {
         .ipa = "ʂ", .label = "Mandarin /ʂ/ (sh apical post-alveolar)", .example = "shī / shān",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 3400.0, .cog_tol_hz = 750.0, .ref_peak_hz = 2500.0
+        .ref_cog_hz = 3400.0, .cog_tol_hz = 700.0, .ref_peak_hz = 2500.0
     },
     {
-        .ipa = "ɕ", .label = "Mandarin /ɕ/ (x alveolo-palatal)", .example = "xī / xiǎo",
+        .ipa = "ɕ", .label = "Mandarin /ɕ/ (x anterodorsal post-alveolar)", .example = "xī / xiǎo",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 5400.0, .cog_tol_hz = 850.0, .ref_peak_hz = 3300.0
+        .ref_cog_hz = 5400.0, .cog_tol_hz = 850.0, .ref_peak_hz = 5000.0
     },
     {
         .ipa = "pʰ", .label = "Mandarin /pʰ,tʰ,kʰ/ (aspirada: p, t, k)", .example = "pā / tā / kā",
@@ -375,9 +389,10 @@ void phon_profile_recompute(SpeakerProfile *p) {
     if (!p) return;
 
     /* Nearey-2 / CLIH uniform log-scaling factor vs reference Spanish space (no F0!)
-     * Unbiased OLS estimator even with partial vowel calibration (Barreda & Nearey 2018). */
-    double log_sum = 0.0;
-    int log_n = 0;
+     * Equal weight per calibrated vowel category per Morrison & Nearey (2006, revised Eq. 2)
+     * & Barreda & Nearey (2018) to avoid inventory or missing-formant bias. */
+    double vowel_log_sum = 0.0;
+    int vowel_log_n = 0;
     double disp_sum = 0.0;
     int disp_n = 0;
 
@@ -393,9 +408,15 @@ void phon_profile_recompute(SpeakerProfile *p) {
         s3 += p->l1_f3[i];
 
         if (!p->calibrated || p->l1_vowel_set[i]) {
-            if (p->l1_f1[i] > 50.0) { log_sum += log(p->l1_f1[i] / REF_ES_F1[i]); log_n++; }
-            if (p->l1_f2[i] > 100.0) { log_sum += log(p->l1_f2[i] / REF_ES_F2[i]); log_n++; }
-            if (p->l1_f3[i] > 500.0) { log_sum += log(p->l1_f3[i] / REF_ES_F3[i]); log_n++; }
+            double v_sum = 0.0;
+            int v_k = 0;
+            if (p->l1_f1[i] > 50.0) { v_sum += log(p->l1_f1[i] / REF_ES_F1[i]); v_k++; }
+            if (p->l1_f2[i] > 100.0) { v_sum += log(p->l1_f2[i] / REF_ES_F2[i]); v_k++; }
+            if (p->l1_f3[i] > 500.0) { v_sum += log(p->l1_f3[i] / REF_ES_F3[i]); v_k++; }
+            if (v_k > 0) {
+                vowel_log_sum += v_sum / (double)v_k;
+                vowel_log_n++;
+            }
 
             /* Reject laryngeal tube resonance (~3200 Hz, Chiba & Kajiyama Cap. XI Sec. 48) masquerading as F4 */
             int has_f4 = (p->l1_f4[i] > p->l1_f3[i] + 250.0 && p->l1_f4[i] > 3250.0 && p->l1_f4[i] < 5500.0);
@@ -417,7 +438,7 @@ void phon_profile_recompute(SpeakerProfile *p) {
         }
     }
 
-    p->alpha_nearey = (log_n > 0) ? exp(log_sum / (double)log_n) : 1.0;
+    p->alpha_nearey = (vowel_log_n > 0) ? exp(vowel_log_sum / (double)vowel_log_n) : 1.0;
     /* Physical sanity bounds from Chiba & Kajiyama (Cap. XIII Sec. 57: child/adult ratio ~1.7) */
     if (p->alpha_nearey < 0.75) p->alpha_nearey = 0.75;
     if (p->alpha_nearey > 1.75) p->alpha_nearey = 1.75;
@@ -728,8 +749,11 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         res.score_0_100 = 100.0 * exp(-0.4 * z * z);
         res.pass = (z <= 1.3);
 
-        /* Differentiate obstacle sibilants (/s, ʂ, ɕ/) vs palatal/velar wall sources (/ç, x/) (Shadle 1991) */
+        /* Differentiate obstacle sibilants (/s, ʂ, ɕ/) vs wall sources (/ç, x/) (Shadle 1991)
+         * and apical /ʂ/ vs anterodorsal /ɕ/ postalveolar contrast (Lee 2008; Hamann 2002; Halle & Stevens 1997). */
         int is_wall = (strcmp(target->ipa, "ç") == 0 || strcmp(target->ipa, "x") == 0);
+        int is_apical_sh = (strcmp(target->ipa, "ʂ") == 0);
+        int is_dorsal_x  = (strcmp(target->ipa, "ɕ") == 0);
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
@@ -739,13 +763,17 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
             snprintf(res.feedback, sizeof(res.feedback),
                      is_wall
                          ? "CoG agudo (%.0f vs %.0f Hz): retrasa la constriccion en el paladar/velo (fuente de pared)."
-                         : "CoG agudo (%.0f vs %.0f Hz): retrasa la punta lingual detras de los alveolos.",
+                         : (is_apical_sh
+                                ? "CoG agudo (%.0f vs %.0f Hz): usa la punta detras del reborde alveolar y baja el dorso (apical)."
+                                : "CoG agudo (%.0f vs %.0f Hz): retrasa ligeramente la constriccion postalveolar."),
                      obs->moments.cog, res.pred_cog_hz);
         } else {
             snprintf(res.feedback, sizeof(res.feedback),
                      is_wall
                          ? "CoG grave (%.0f vs %.0f Hz): adelanta el dorso hacia el paladar duro."
-                         : "CoG grave (%.0f vs %.0f Hz): adelanta la constriccion y dirige el chorro hacia los dientes.",
+                         : (is_dorsal_x
+                                ? "CoG grave (%.0f vs %.0f Hz): eleva el dorso anterior hacia el paladar (como en /i/, anterodorsal)."
+                                : "CoG grave (%.0f vs %.0f Hz): adelanta la constriccion y dirige el chorro hacia los dientes."),
                      obs->moments.cog, res.pred_cog_hz);
         }
     } else if (target->pclass == PHONEME_STOP) {
