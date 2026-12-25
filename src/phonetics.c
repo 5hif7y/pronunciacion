@@ -2,38 +2,50 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-/* Reference Spanish male anchor vowels (Bradlow 1995, JASA 97(3), DOI 10.1121/1.412064)
- * Order: 0=/i/, 1=/e/, 2=/a/, 3=/o/, 4=/u/ */
-static const double REF_ES_F1[5] = { 286.0,  458.0,  738.0,  501.0,  315.0 };
-static const double REF_ES_F2[5] = {2147.0, 1814.0, 1414.0,  956.0,  812.0 };
+/* Reference Spanish male anchor vowels: F1 & F2 verified from Bradlow (1995, JASA 97(3), Table I)
+ * Order: 0=/i/, 1=/e/, 2=/a/, 3=/o/, 4=/u/
+ * TODO(biblio): Bradlow (1995) solo reporta F1 y F2 del español. Verificar F3 y F4 de referencia
+ * del español con un corpus acustico completo (ej. Martinez Celdran / Quilis) [docs/textos-adeudados.md]. */
+static const double REF_ES_F1[5] = { 286.0,  458.0,  638.0,  460.0,  322.0 };
+static const double REF_ES_F2[5] = {2147.0, 1814.0, 1353.0, 1019.0,  992.0 };
 static const double REF_ES_F3[5] = {2950.0, 2550.0, 2500.0, 2450.0, 2350.0 };
-static const double REF_ES_S_COG = 6500.0; /* Typical alveolar /s/ CoG in Hz */
+static const double REF_ES_F4[5] = {3700.0, 3550.0, 3500.0, 3450.0, 3400.0 };
 
-/* Built-in Mandarin Chinese L2 targets (Lee & Zee 2003, Svantesson) */
+/* TODO(biblio): Validar CoG de referencia de /s/ alveolar española y desviacion estandar con
+ * Jongman et al. (2000) y Shadle (1991) [docs/textos-adeudados.md #1]. */
+static const double REF_ES_S_COG = 6500.0;
+
+/* Built-in Mandarin Chinese L2 targets
+ * TODO(biblio): Reemplazar estimaciones provisionales de vocales (/y/, /ɤ/) y fricativas (/ʂ/, /ɕ/)
+ * del mandarin con normas empiricas de Lee & Zee (2003, JIPA) y Svantesson (1986) [docs/textos-adeudados.md #1].
+ * TODO(biblio): Validar rangos de VOT del mandarin con Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
 static const L2TargetNorm MANDARIN_TARGETS[] = {
     {
         .ipa = "y", .label = "Mandarin /y/ (u con dieresis: nu, xu)", .example = "nǚ / xū",
         .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
         .ref_f1 = 290.0, .ref_f2 = 1850.0, .ref_f3 = 2250.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.90, .is_front_rounded = 1
     },
     {
         .ipa = "ɤ", .label = "Mandarin /ɤ/ (e posterior: he, ge)", .example = "hē / gē",
         .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
         .ref_f1 = 490.0, .ref_f2 = 1180.0, .ref_f3 = 2500.0,
-        .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90
+        .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .f3_weight = 0.35, .is_front_rounded = 0
     },
     {
         .ipa = "ʂ", .label = "Mandarin /ʂ/ (sh retrofleja)", .example = "shī / shān",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 3400.0, .cog_tol_hz = 750.0
+        .ref_cog_hz = 3400.0, .cog_tol_hz = 750.0, .ref_peak_hz = 2500.0
     },
     {
         .ipa = "ɕ", .label = "Mandarin /ɕ/ (x alveolo-palatal)", .example = "xī / xiǎo",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 5400.0, .cog_tol_hz = 850.0
+        .ref_cog_hz = 5400.0, .cog_tol_hz = 850.0, .ref_peak_hz = 3300.0
     },
     {
         .ipa = "pʰ", .label = "Mandarin /pʰ,tʰ,kʰ/ (aspirada: p, t, k)", .example = "pā / tā / kā",
@@ -58,7 +70,7 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
     {
         .ipa = "214", .label = "Mandarin Tono 3 [214] (bajo)", .example = "mǎ (caballo)",
         .lang = LANG_MANDARIN, .pclass = PHONEME_TONE,
-        .chao_start = 2.0, .chao_mid = 1.0, .chao_end = 3.5
+        .chao_start = 2.1, .chao_mid = 1.1, .chao_end = 3.6
     },
     {
         .ipa = "51", .label = "Mandarin Tono 4 [51] (descendente)", .example = "mà (regañar)",
@@ -67,47 +79,169 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
     }
 };
 
-/* Built-in German L2 targets (Pätzold & Simpson 1997, Gao et al. 2020) */
+/* Built-in German L2 targets:
+ * 16 monophthongs + 3 diphthongs verified from Kiel Corpus (Patzold & Simpson 1997, Table 2a male medians)
+ * + tense/lax bimodal duration contrasts from Gao et al. (2020) (DR = 2.13..2.45; /a:-a/ duration-dominated).
+ * Note: F2(o:) = 907 Hz < F2(u:) = 961 Hz and /ə/ is close (F1 = 370 Hz) per Patzold & Simpson (1997).
+ * TODO(biblio): Validar CoG y momentos espectrales de /ç/ y /x/ alemanas con Jongman et al. (2000)
+ * y Shadle (1991), y VOT aspirado del aleman con Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
 static const L2TargetNorm GERMAN_TARGETS[] = {
     {
         .ipa = "yː", .label = "Aleman /yː/ (ü tensa larga)", .example = "müde / fühlen",
         .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 290.0, .ref_f2 = 1750.0, .ref_f3 = 2180.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85
+        .ref_f1 = 310.0, .ref_f2 = 1505.0, .ref_f3 = 2205.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
+        .f3_weight = 0.90, .is_front_rounded = 1,
+        .ref_dur_ms = 160.0, .dur_weight = 0.25, .is_tense = 1
     },
     {
-        .ipa = "ʏ", .label = "Aleman /ʏ/ (ü laja corta)", .example = "Mücke / füllen",
+        .ipa = "ʏ", .label = "Aleman /ʏ/ (ü laxa corta)", .example = "Mücke / füllen",
         .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 400.0, .ref_f2 = 1520.0, .ref_f3 = 2250.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85
+        .ref_f1 = 374.0, .ref_f2 = 1431.0, .ref_f3 = 2284.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
+        .f3_weight = 0.90, .is_front_rounded = 1,
+        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
     },
     {
         .ipa = "øː", .label = "Aleman /øː/ (ö tensa larga)", .example = "schön / Höhle",
         .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 385.0, .ref_f2 = 1520.0, .ref_f3 = 2220.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85
+        .ref_f1 = 375.0, .ref_f2 = 1458.0, .ref_f3 = 2220.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
+        .f3_weight = 0.90, .is_front_rounded = 1,
+        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
     },
     {
-        .ipa = "œ", .label = "Aleman /œ/ (ö laja corta)", .example = "Hölle / können",
+        .ipa = "œ", .label = "Aleman /œ/ (ö laxa corta)", .example = "Hölle / können",
         .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 515.0, .ref_f2 = 1410.0, .ref_f3 = 2350.0,
+        .ref_f1 = 437.0, .ref_f2 = 1504.0, .ref_f3 = 2179.0,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.80,
+        .f3_weight = 0.90, .is_front_rounded = 1,
+        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+    },
+    {
+        .ipa = "iː", .label = "Aleman /iː/ (i tensa larga)", .example = "Miete / bieten",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 290.0, .ref_f2 = 1986.0, .ref_f3 = 2493.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 160.0, .dur_weight = 0.25, .is_tense = 1
+    },
+    {
+        .ipa = "ɪ", .label = "Aleman /ɪ/ (i laxa corta)", .example = "Mitte / bitten",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 343.0, .ref_f2 = 1803.0, .ref_f3 = 2483.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+    },
+    {
+        .ipa = "eː", .label = "Aleman /eː/ (e tensa cerrada)", .example = "Beet / beten",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 372.0, .ref_f2 = 1879.0, .ref_f3 = 2486.0,
+        .sd_f1_bark = 0.50, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+    },
+    {
+        .ipa = "ɛ", .label = "Aleman /ɛ/ (e laxa abierta)", .example = "Bett / kennen",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 498.0, .ref_f2 = 1639.0, .ref_f3 = 2451.0,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 72.0, .dur_weight = 0.25, .is_tense = 0
+    },
+    {
+        .ipa = "aː", .label = "Aleman /aː/ (a larga - duracion)", .example = "Staat / Bahn",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 639.0, .ref_f2 = 1225.0, .ref_f3 = 2477.0,
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .f3_weight = 0.30, .is_front_rounded = 0,
+        .ref_dur_ms = 190.0, .dur_weight = 0.75, .is_tense = 1
+    },
+    {
+        .ipa = "a", .label = "Aleman /a/ (a corta - duracion)", .example = "Stadt / Bann",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 608.0, .ref_f2 = 1309.0, .ref_f3 = 2466.0,
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .f3_weight = 0.30, .is_front_rounded = 0,
+        .ref_dur_ms = 78.0, .dur_weight = 0.75, .is_tense = 0
+    },
+    {
+        .ipa = "oː", .label = "Aleman /oː/ (o tensa cerrada)", .example = "Ofen / Sohn",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 380.0, .ref_f2 = 907.0, .ref_f3 = 2415.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+    },
+    {
+        .ipa = "ɔ", .label = "Aleman /ɔ/ (o laxa abierta)", .example = "offen / Sonne",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 506.0, .ref_f2 = 1060.0, .ref_f3 = 2415.0,
+        .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+    },
+    {
+        .ipa = "uː", .label = "Aleman /uː/ (u tensa larga)", .example = "Mus / spuken",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 309.0, .ref_f2 = 961.0, .ref_f3 = 2366.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+    },
+    {
+        .ipa = "ʊ", .label = "Aleman /ʊ/ (u laxa corta)", .example = "muss / spucken",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 382.0, .ref_f2 = 1058.0, .ref_f3 = 2363.0,
+        .sd_f1_bark = 0.55, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.35, .is_front_rounded = 0,
+        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+    },
+    {
+        .ipa = "ə", .label = "Aleman /ə/ (schwa cerrada)", .example = "bitte / Gabe",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 370.0, .ref_f2 = 1521.0, .ref_f3 = 2368.0,
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .f3_weight = 0.30, .is_front_rounded = 0
+    },
+    {
+        .ipa = "ɐ", .label = "Aleman /ɐ/ (r vocalizada final)", .example = "besser / Vater",
+        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
+        .ref_f1 = 503.0, .ref_f2 = 1372.0, .ref_f3 = 2430.0,
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
+        .f3_weight = 0.30, .is_front_rounded = 0
+    },
+    {
+        .ipa = "aɪ", .label = "Aleman /aɪ/ (diptongo ei/ai)", .example = "mein / Kaiser",
+        .lang = LANG_GERMAN, .pclass = PHONEME_DIPHTHONG,
+        .ref_f1 = 594.0, .ref_f2 = 1332.0, .ref_f3 = 2450.0,
+        .ref_f1_end = 459.0, .ref_f2_end = 1636.0,
         .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90
     },
     {
-        .ipa = "ɪ", .label = "Aleman /ɪ/ (i laja corta)", .example = "Mitte / bitten",
-        .lang = LANG_GERMAN, .pclass = PHONEME_VOWEL,
-        .ref_f1 = 400.0, .ref_f2 = 1850.0, .ref_f3 = 2580.0,
-        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90
+        .ipa = "aʊ", .label = "Aleman /aʊ/ (diptongo au)", .example = "Haus / Baum",
+        .lang = LANG_GERMAN, .pclass = PHONEME_DIPHTHONG,
+        .ref_f1 = 566.0, .ref_f2 = 1059.0, .ref_f3 = 2400.0,
+        .ref_f1_end = 438.0, .ref_f2_end = 967.0,
+        .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90
+    },
+    {
+        .ipa = "ɔʏ", .label = "Aleman /ɔʏ/ (diptongo eu/äu)", .example = "heute / Bäume",
+        .lang = LANG_GERMAN, .pclass = PHONEME_DIPHTHONG,
+        .ref_f1 = 477.0, .ref_f2 = 1046.0, .ref_f3 = 2350.0,
+        .ref_f1_end = 398.0, .ref_f2_end = 1440.0,
+        .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90
     },
     {
         .ipa = "ç", .label = "Aleman /ç/ (ich-Laut palatal)", .example = "ich / Mädchen",
         .lang = LANG_GERMAN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 4400.0, .cog_tol_hz = 900.0
+        .ref_cog_hz = 4400.0, .cog_tol_hz = 900.0, .ref_peak_hz = 3200.0
     },
     {
         .ipa = "x", .label = "Aleman /x/ (ach-Laut velar)", .example = "ach / Buch",
         .lang = LANG_GERMAN, .pclass = PHONEME_FRICATIVE,
-        .ref_cog_hz = 1850.0, .cog_tol_hz = 650.0
+        .ref_cog_hz = 1850.0, .cog_tol_hz = 650.0, .ref_peak_hz = 1350.0
     },
     {
         .ipa = "pʰ", .label = "Aleman /pʰ,tʰ,kʰ/ (oclusiva aspirada)", .example = "Pass / Tag / kalt",
@@ -116,10 +250,17 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
     }
 };
 
-/* Traunmüller (1990), JASA 88(1), DOI 10.1121/1.399849 */
+/* Traunmüller (1990), JASA 88(1), DOI 10.1121/1.399849 (±0.05 Bark in 0.2-6.7 kHz) */
 double phon_hz_to_bark(double hz) {
     if (hz <= 0.0) return 0.0;
     return (26.81 * hz) / (1960.0 + hz) - 0.53;
+}
+
+/* Extended Bark with Traunmüller (1990) upper-edge correction for sibilants > 6.7 kHz (z > 20.1) */
+double phon_hz_to_bark_ext(double hz) {
+    double z = phon_hz_to_bark(hz);
+    if (z > 20.1) z = z + 0.22 * (z - 20.1);
+    return z;
 }
 
 double phon_bark_to_hz(double bark) {
@@ -133,12 +274,28 @@ double phon_hz_to_semitones(double hz, double ref_hz) {
     return 12.0 * log2(hz / ref_hz);
 }
 
+/* Chao (1930) 5-level tone scale [1..5] on log(F0), enforcing an 8-semitone floor */
 double phon_hz_to_chao_t(double hz, double f0_min, double f0_max) {
-    if (hz <= 0.0 || f0_min <= 0.0 || f0_max <= f0_min) return 0.0;
-    double t = 5.0 * (log10(hz) - log10(f0_min)) / (log10(f0_max) - log10(f0_min));
-    if (t < 0.0) t = 0.0;
+    if (hz <= 0.0 || f0_min <= 0.0) return 1.0;
+    double min_span_max = f0_min * pow(2.0, 8.0 / 12.0); /* 8 semitones (~1.587x) */
+    double eff_max = (f0_max > min_span_max) ? f0_max : min_span_max;
+    double t = 1.0 + 4.0 * (log(hz / f0_min) / log(eff_max / f0_min));
+    if (t < 1.0) t = 1.0;
     if (t > 5.0) t = 5.0;
     return t;
+}
+
+/* Barreda & Nearey (2018, Appendix): empirical within-speaker repetition SD (Hz) */
+double phon_repetition_sd_hz(double freq_hz) {
+    if (freq_hz <= 0.0) return 0.0;
+    return 0.423 * pow(freq_hz, 0.662);
+}
+
+/* Adaptive LPC ceiling: 5000 Hz for VTL >= 16 cm (typical male), 5500 Hz for VTL < 16 cm (female/child)
+ * (Fitch 1997; Story 2005; Patzold & Simpson 1997) */
+double phon_profile_max_formant_hz(const SpeakerProfile *p) {
+    if (!p) return 5000.0;
+    return (p->vtl_cm > 0.0 && p->vtl_cm < 16.0) ? 5500.0 : 5000.0;
 }
 
 void phon_profile_init_default(SpeakerProfile *p) {
@@ -148,7 +305,9 @@ void phon_profile_init_default(SpeakerProfile *p) {
         p->l1_f1[i] = REF_ES_F1[i];
         p->l1_f2[i] = REF_ES_F2[i];
         p->l1_f3[i] = REF_ES_F3[i];
+        p->l1_f4[i] = REF_ES_F4[i];
         p->l1_vowel_set[i] = 0;
+        p->l1_vowel_reps[i] = 0;
     }
     p->s_cog_hz = REF_ES_S_COG;
     p->base_vot_ms = 18.0;
@@ -157,24 +316,47 @@ void phon_profile_init_default(SpeakerProfile *p) {
     phon_profile_recompute(p);
 }
 
-void phon_profile_set_l1_vowel(SpeakerProfile *p, int idx, double f1, double f2, double f3) {
+void phon_profile_set_l1_vowel_ex(SpeakerProfile *p, int idx, double f1, double f2, double f3, double f4) {
     if (!p || idx < 0 || idx >= 5) return;
-    if (f1 > 100.0) p->l1_f1[idx] = f1;
-    if (f2 > 300.0) p->l1_f2[idx] = f2;
-    if (f3 > 1000.0) p->l1_f3[idx] = f3;
+    int r = p->l1_vowel_reps[idx];
+    if (r <= 0) {
+        if (f1 > 100.0) p->l1_f1[idx] = f1;
+        if (f2 > 300.0) p->l1_f2[idx] = f2;
+        if (f3 > 1000.0) p->l1_f3[idx] = f3;
+        if (f4 > 2000.0) p->l1_f4[idx] = f4;
+        p->l1_vowel_reps[idx] = 1;
+    } else {
+        /* Running mean across repetitions (Barreda & Nearey 2018) */
+        double nr = (double)(r + 1);
+        if (f1 > 100.0) p->l1_f1[idx] = (p->l1_f1[idx] * (double)r + f1) / nr;
+        if (f2 > 300.0) p->l1_f2[idx] = (p->l1_f2[idx] * (double)r + f2) / nr;
+        if (f3 > 1000.0) p->l1_f3[idx] = (p->l1_f3[idx] * (double)r + f3) / nr;
+        if (f4 > 2000.0) p->l1_f4[idx] = (p->l1_f4[idx] * (double)r + f4) / nr;
+        p->l1_vowel_reps[idx] = r + 1;
+    }
     p->l1_vowel_set[idx] = 1;
     p->calibrated = 1;
     phon_profile_recompute(p);
 }
 
+void phon_profile_set_l1_vowel(SpeakerProfile *p, int idx, double f1, double f2, double f3) {
+    phon_profile_set_l1_vowel_ex(p, idx, f1, f2, f3, 0.0);
+}
+
 void phon_profile_recompute(SpeakerProfile *p) {
     if (!p) return;
 
-    /* Nearey-2 uniform log-scaling factor vs reference Spanish space */
+    /* Nearey-2 / CLIH uniform log-scaling factor vs reference Spanish space (no F0!)
+     * Unbiased OLS estimator even with partial vowel calibration (Barreda & Nearey 2018). */
     double log_sum = 0.0;
     int log_n = 0;
     double disp_sum = 0.0;
     int disp_n = 0;
+
+    /* Least-squares uniform-tube VTL estimator (avoids F2 telescopic cancellation in Fitch N=3):
+     * L_LS = (c / 4) * sum((2n-1)^2) / sum((2n-1) * F_n), with c = 35300 cm/s (Fant 1960). */
+    double ls_num = 0.0;
+    double ls_den = 0.0;
 
     double s1 = 0.0, s2 = 0.0, s3 = 0.0;
     for (int i = 0; i < 5; i++) {
@@ -186,18 +368,29 @@ void phon_profile_recompute(SpeakerProfile *p) {
             if (p->l1_f1[i] > 50.0) { log_sum += log(p->l1_f1[i] / REF_ES_F1[i]); log_n++; }
             if (p->l1_f2[i] > 100.0) { log_sum += log(p->l1_f2[i] / REF_ES_F2[i]); log_n++; }
             if (p->l1_f3[i] > 500.0) { log_sum += log(p->l1_f3[i] / REF_ES_F3[i]); log_n++; }
+
+            int has_f4 = (p->l1_f4[i] > p->l1_f3[i] + 200.0 && p->l1_f4[i] < 5500.0);
             if (p->l1_f3[i] > p->l1_f2[i] && p->l1_f2[i] > p->l1_f1[i]) {
-                double df = 0.5 * ((p->l1_f2[i] - p->l1_f1[i]) + (p->l1_f3[i] - p->l1_f2[i]));
+                double df = has_f4
+                                ? ((p->l1_f4[i] - p->l1_f1[i]) / 3.0)
+                                : ((p->l1_f3[i] - p->l1_f1[i]) / 2.0);
                 disp_sum += df;
                 disp_n++;
+
+                /* Uniform-tube least-squares accumulation over F1..F3 (and F4 if measured) */
+                ls_num += 1.0 * 1.0 + 3.0 * 3.0 + 5.0 * 5.0;
+                ls_den += 1.0 * p->l1_f1[i] + 3.0 * p->l1_f2[i] + 5.0 * p->l1_f3[i];
+                if (has_f4) {
+                    ls_num += 7.0 * 7.0;
+                    ls_den += 7.0 * p->l1_f4[i];
+                }
             }
         }
     }
 
     p->alpha_nearey = (log_n > 0) ? exp(log_sum / (double)log_n) : 1.0;
     p->formant_disp_hz = (disp_n > 0) ? (disp_sum / (double)disp_n) : 1000.0;
-    /* Fitch (1997): L_hat = c / (2 * delta_F), c = 35000 cm/s */
-    p->vtl_cm = (p->formant_disp_hz > 200.0) ? (35000.0 / (2.0 * p->formant_disp_hz)) : 17.5;
+    p->vtl_cm = (ls_den > 100.0) ? ((35300.0 / 4.0) * (ls_num / ls_den)) : 17.5;
 
     p->mu_f1 = s1 / 5.0;
     p->mu_f2 = s2 / 5.0;
@@ -214,6 +407,99 @@ void phon_profile_recompute(SpeakerProfile *p) {
     p->beta_sibilant = (p->s_cog_hz > 1000.0) ? (p->s_cog_hz / REF_ES_S_COG) : 1.0;
 }
 
+int phon_profile_save_json(const SpeakerProfile *p, const char *path) {
+    if (!p || !path) return -1;
+    FILE *fp = fopen(path, "w");
+    if (!fp) return -1;
+
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"calibrated\": %d,\n", p->calibrated);
+    fprintf(fp, "  \"l1_f1\": [%.2f, %.2f, %.2f, %.2f, %.2f],\n",
+            p->l1_f1[0], p->l1_f1[1], p->l1_f1[2], p->l1_f1[3], p->l1_f1[4]);
+    fprintf(fp, "  \"l1_f2\": [%.2f, %.2f, %.2f, %.2f, %.2f],\n",
+            p->l1_f2[0], p->l1_f2[1], p->l1_f2[2], p->l1_f2[3], p->l1_f2[4]);
+    fprintf(fp, "  \"l1_f3\": [%.2f, %.2f, %.2f, %.2f, %.2f],\n",
+            p->l1_f3[0], p->l1_f3[1], p->l1_f3[2], p->l1_f3[3], p->l1_f3[4]);
+    fprintf(fp, "  \"l1_f4\": [%.2f, %.2f, %.2f, %.2f, %.2f],\n",
+            p->l1_f4[0], p->l1_f4[1], p->l1_f4[2], p->l1_f4[3], p->l1_f4[4]);
+    fprintf(fp, "  \"l1_vowel_set\": [%d, %d, %d, %d, %d],\n",
+            p->l1_vowel_set[0], p->l1_vowel_set[1], p->l1_vowel_set[2], p->l1_vowel_set[3], p->l1_vowel_set[4]);
+    fprintf(fp, "  \"l1_vowel_reps\": [%d, %d, %d, %d, %d],\n",
+            p->l1_vowel_reps[0], p->l1_vowel_reps[1], p->l1_vowel_reps[2], p->l1_vowel_reps[3], p->l1_vowel_reps[4]);
+    fprintf(fp, "  \"s_cog_hz\": %.2f,\n", p->s_cog_hz);
+    fprintf(fp, "  \"base_vot_ms\": %.2f,\n", p->base_vot_ms);
+    fprintf(fp, "  \"f0_min_hz\": %.2f,\n", p->f0_min_hz);
+    fprintf(fp, "  \"f0_max_hz\": %.2f\n", p->f0_max_hz);
+    fprintf(fp, "}\n");
+    fclose(fp);
+    return 0;
+}
+
+static int parse_double_array5(const char *buf, const char *key, double out[5]) {
+    const char *p = strstr(buf, key);
+    if (!p) return -1;
+    p = strchr(p, '[');
+    if (!p) return -1;
+    return (sscanf(p + 1, " %lf , %lf , %lf , %lf , %lf",
+                   &out[0], &out[1], &out[2], &out[3], &out[4]) == 5) ? 0 : -1;
+}
+
+static int parse_int_array5(const char *buf, const char *key, int out[5]) {
+    const char *p = strstr(buf, key);
+    if (!p) return -1;
+    p = strchr(p, '[');
+    if (!p) return -1;
+    return (sscanf(p + 1, " %d , %d , %d , %d , %d",
+                   &out[0], &out[1], &out[2], &out[3], &out[4]) == 5) ? 0 : -1;
+}
+
+static int parse_double_field(const char *buf, const char *key, double *out) {
+    const char *p = strstr(buf, key);
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    return (sscanf(p + 1, " %lf", out) == 1) ? 0 : -1;
+}
+
+static int parse_int_field(const char *buf, const char *key, int *out) {
+    const char *p = strstr(buf, key);
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    return (sscanf(p + 1, " %d", out) == 1) ? 0 : -1;
+}
+
+int phon_profile_load_json(SpeakerProfile *p, const char *path) {
+    if (!p || !path) return -1;
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+
+    char buf[4096];
+    size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    if (nr == 0) return -1;
+    buf[nr] = '\0';
+
+    SpeakerProfile tmp;
+    phon_profile_init_default(&tmp);
+
+    parse_int_field(buf, "\"calibrated\"", &tmp.calibrated);
+    parse_double_array5(buf, "\"l1_f1\"", tmp.l1_f1);
+    parse_double_array5(buf, "\"l1_f2\"", tmp.l1_f2);
+    parse_double_array5(buf, "\"l1_f3\"", tmp.l1_f3);
+    parse_double_array5(buf, "\"l1_f4\"", tmp.l1_f4);
+    parse_int_array5(buf, "\"l1_vowel_set\"", tmp.l1_vowel_set);
+    parse_int_array5(buf, "\"l1_vowel_reps\"", tmp.l1_vowel_reps);
+    parse_double_field(buf, "\"s_cog_hz\"", &tmp.s_cog_hz);
+    parse_double_field(buf, "\"base_vot_ms\"", &tmp.base_vot_ms);
+    parse_double_field(buf, "\"f0_min_hz\"", &tmp.f0_min_hz);
+    parse_double_field(buf, "\"f0_max_hz\"", &tmp.f0_max_hz);
+
+    phon_profile_recompute(&tmp);
+    *p = tmp;
+    return 0;
+}
+
 int phon_get_target_count(TargetLanguage lang) {
     if (lang == LANG_MANDARIN) return (int)(sizeof(MANDARIN_TARGETS) / sizeof(MANDARIN_TARGETS[0]));
     return (int)(sizeof(GERMAN_TARGETS) / sizeof(GERMAN_TARGETS[0]));
@@ -223,6 +509,25 @@ const L2TargetNorm *phon_get_target(TargetLanguage lang, int index) {
     int n = phon_get_target_count(lang);
     if (index < 0 || index >= n) return NULL;
     return (lang == LANG_MANDARIN) ? &MANDARIN_TARGETS[index] : &GERMAN_TARGETS[index];
+}
+
+static double effective_sd_bark(double target_sd_bark, double pred_hz) {
+    double base = (target_sd_bark > 0.1) ? target_sd_bark : 0.75;
+    double rep_hz = phon_repetition_sd_hz(pred_hz);
+    double floor_bark = 1.5 * (phon_hz_to_bark(pred_hz + rep_hz) - phon_hz_to_bark(pred_hz));
+    return (base > floor_bark) ? base : floor_bark;
+}
+
+/* Classify approximate stop place of articulation using Sussman et al. (1993) locus equations:
+ * F2_onset = k * F2_vowel + c (intercept c scaled by speaker alpha_nearey). */
+static const char *classify_stop_locus(double f2_onset, double f2_vowel, double alpha) {
+    if (f2_onset <= 100.0 || f2_vowel <= 100.0) return "";
+    double d_lab = fabs(f2_onset - (0.76 * f2_vowel + 240.0 * alpha));
+    double d_alv = fabs(f2_onset - (0.36 * f2_vowel + 1152.0 * alpha));
+    double d_vel = fabs(f2_onset - (0.88 * f2_vowel + 402.0 * alpha));
+    if (d_alv <= d_lab && d_alv <= d_vel) return "alveolar";
+    if (d_lab <= d_vel) return "labial";
+    return "velar";
 }
 
 JudgeResult phon_judge_production(const SpeakerProfile *profile,
@@ -251,34 +556,120 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                         ? (phon_hz_to_bark(obs->formants.freq[2]) - phon_hz_to_bark(res.pred_f3_hz))
                         : 0.0;
 
-        double z1 = e1 / (target->sd_f1_bark > 0.1 ? target->sd_f1_bark : 0.7);
-        double z2 = e2 / (target->sd_f2_bark > 0.1 ? target->sd_f2_bark : 0.85);
-        double z3 = e3 / (target->sd_f3_bark > 0.1 ? target->sd_f3_bark : 0.85);
-        double dm = sqrt(z1 * z1 + z2 * z2 + 0.7 * z3 * z3);
+        double sd1 = effective_sd_bark(target->sd_f1_bark, res.pred_f1_hz);
+        double sd2 = effective_sd_bark(target->sd_f2_bark, res.pred_f2_hz);
+        double sd3 = effective_sd_bark(target->sd_f3_bark, res.pred_f3_hz);
 
+        double z1 = e1 / sd1;
+        double z2 = e2 / sd2;
+        double z3 = e3 / sd3;
+        double w3 = (target->f3_weight > 0.0) ? target->f3_weight : 0.35;
+
+        /* Bimodal quality + duration scoring for German tense/lax pairs (Gao et al. 2020) */
+        double z_dur = 0.0;
+        double w_dur = 0.0;
+        if (target->ref_dur_ms > 10.0 && target->dur_weight > 0.0 && obs->duration_ms > 5.0) {
+            /* Log-ratio duration error: +/-0.45 in ln(D/D_ref) (~1.57x) is ~1 SD */
+            double lr = log(obs->duration_ms / target->ref_dur_ms);
+            /* Only penalize wrong direction strongly (too short for tense, too long for lax) */
+            if ((target->is_tense && lr < 0.0) || (!target->is_tense && lr > 0.0)) {
+                z_dur = lr / 0.35;
+                w_dur = target->dur_weight;
+            }
+        }
+
+        double dm = sqrt(z1 * z1 + z2 * z2 + w3 * z3 * z3 + w_dur * z_dur * z_dur);
         res.mahalanobis_dist = dm;
         res.score_0_100 = 100.0 * exp(-0.22 * dm * dm);
         res.pass = (dm <= 1.8);
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Excelente! Dentro de tu zona objetivo (D_M=%.2f).", dm);
+                     "Excelente! Dentro de tu zona objetivo (D_M=%.2f, dur=%.0f ms).",
+                     dm, obs->duration_ms);
         } else {
-            char hint[256] = "";
-            if (fabs(z1) >= fabs(z2) && fabs(z1) >= fabs(z3)) {
+            char hint[320] = "";
+            /* Priority 1: duration mismatch on duration-dominated contrasts like /a:-a/ (Gao 2020) */
+            if (w_dur >= 0.5 && fabs(z_dur) >= 1.2) {
                 snprintf(hint, sizeof(hint), "%s",
-                         z1 > 0 ? "F1 alto: cerra mas la mandibula / subi la lengua."
-                                : "F1 bajo: abri un poco mas la boca / baja la lengua.");
-            } else if (fabs(z2) >= fabs(z3)) {
-                snprintf(hint, sizeof(hint), "%s",
-                         z2 < 0 ? "F2 bajo: lleva la lengua mas hacia adelante."
-                                : "F2 alto: retrae la lengua o redondea mas los labios.");
-            } else {
-                snprintf(hint, sizeof(hint), "%s",
-                         z3 > 0 ? "F3 alto: proyecta y redondea mas los labios."
-                                : "F3 bajo: relaja ligeramente el redondeamiento labial.");
+                         target->is_tense
+                             ? "Duracion muy corta: sostene la vocal mas tiempo (contraste largo/corto)."
+                             : "Duracion muy larga: acorta la vocal (vocal laxa/corta).");
+            }
+            /* Priority 2: F3 lip-rounding diagnostic on front rounded vowels (Fant 1960; Stevens 1998) */
+            else if (target->is_front_rounded && z3 > 1.15) {
+                snprintf(hint, sizeof(hint),
+                         "F3 alto (+%.0f Hz): proyecta y redondea mas los labios (sin retraer la lengua).",
+                         obs->formants.freq[2] - res.pred_f3_hz);
+            }
+            /* Priority 3: Synergistic vocal-tract axes (Story 2005):
+             * phi1: u1 = (z1 - z2) / sqrt(2) ([i] <-> [a,o])
+             * phi2: u2 = (z1 + z2) / sqrt(2) ([u] <-> [ae]) */
+            else {
+                double u1 = (z1 - z2) * 0.70710678;
+                double u2 = (z1 + z2) * 0.70710678;
+                if (fabs(z1) > 1.0 && fabs(z2) > 1.0 && fabs(u1) >= fabs(u2)) {
+                    snprintf(hint, sizeof(hint), "%s",
+                             u1 > 0.0
+                                 ? "Eje phi1: subi y adelanta el cuerpo de la lengua (hacia /i/)."
+                                 : "Eje phi1: baja y retrae la lengua abriendo un poco la mandibula.");
+                } else if (fabs(z1) > 1.0 && fabs(z2) > 1.0) {
+                    snprintf(hint, sizeof(hint), "%s",
+                             u2 > 0.0
+                                 ? "Eje phi2: cerra mas la boca y redondea/proyecta labios (hacia /u/)."
+                                 : "Eje phi2: abri mas la mandibula y relaja el redondeamiento labial.");
+                } else if (fabs(z1) >= fabs(z2) && fabs(z1) >= fabs(z3)) {
+                    snprintf(hint, sizeof(hint), "%s",
+                             z1 > 0.0 ? "F1 alto: cerra mas la mandibula / subi la lengua."
+                                      : "F1 bajo: abri un poco mas la boca / baja la lengua.");
+                } else if (fabs(z2) >= fabs(z3)) {
+                    snprintf(hint, sizeof(hint), "%s",
+                             z2 < 0.0 ? "F2 bajo: lleva la lengua mas hacia adelante."
+                                      : "F2 alto: retrae la lengua o redondea mas los labios.");
+                } else {
+                    snprintf(hint, sizeof(hint), "%s",
+                             z3 > 0.0 ? "F3 alto: proyecta y redondea mas los labios."
+                                      : "F3 bajo: relaja ligeramente el redondeamiento labial.");
+                }
             }
             snprintf(res.feedback, sizeof(res.feedback), "Ajuste (D_M=%.2f): %s", dm, hint);
+        }
+    } else if (target->pclass == PHONEME_DIPHTHONG) {
+        res.pred_f1_hz     = target->ref_f1 * profile->alpha_nearey;
+        res.pred_f2_hz     = target->ref_f2 * profile->alpha_nearey;
+        res.pred_f1_end_hz = target->ref_f1_end * profile->alpha_nearey;
+        res.pred_f2_end_hz = target->ref_f2_end * profile->alpha_nearey;
+
+        if (obs->formants_onset.count < 2 || obs->formants_offset.count < 2) {
+            res.mahalanobis_dist = 9.9;
+            res.score_0_100 = 0.0;
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "No se detectaron formantes en inicio/final del diptongo.");
+            return res;
+        }
+
+        double z1s = (phon_hz_to_bark(obs->formants_onset.freq[0]) - phon_hz_to_bark(res.pred_f1_hz)) / 0.75;
+        double z2s = (phon_hz_to_bark(obs->formants_onset.freq[1]) - phon_hz_to_bark(res.pred_f2_hz)) / 0.90;
+        double z1e = (phon_hz_to_bark(obs->formants_offset.freq[0]) - phon_hz_to_bark(res.pred_f1_end_hz)) / 0.75;
+        double z2e = (phon_hz_to_bark(obs->formants_offset.freq[1]) - phon_hz_to_bark(res.pred_f2_end_hz)) / 0.90;
+
+        double dm = sqrt(0.5 * (z1s * z1s + z2s * z2s + z1e * z1e + z2e * z2e));
+        res.mahalanobis_dist = dm;
+        res.score_0_100 = 100.0 * exp(-0.22 * dm * dm);
+        res.pass = (dm <= 1.9);
+
+        if (res.pass) {
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "Diptongo /%s/ logrado! Trayectoria F2: %.0f -> %.0f Hz (D_M=%.2f).",
+                     target->ipa, obs->formants_onset.freq[1], obs->formants_offset.freq[1], dm);
+        } else {
+            double err_start = hypot(z1s, z2s);
+            double err_end   = hypot(z1e, z2e);
+            snprintf(res.feedback, sizeof(res.feedback),
+                     err_start >= err_end
+                         ? "Inicio del diptongo desviado (D_M=%.2f): ajusta la vocal inicial."
+                         : "Cierre del diptongo insuficiente (D_M=%.2f): completa el deslizamiento hacia el final.",
+                     dm);
         }
     } else if (target->pclass == PHONEME_FRICATIVE) {
         res.pred_cog_hz = target->ref_cog_hz * profile->beta_sibilant;
@@ -290,16 +681,17 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Fricativa en rango! CoG=%.0f Hz (objetivo %.0f Hz).",
-                     obs->moments.cog, res.pred_cog_hz);
+                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, E<4k/>4k=%.1f dB.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz,
+                     obs->moments.energy_ratio_low_high);
         } else if (diff > 0.0) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "CoG demasiado agudo (%.0f vs %.0f Hz): retrae el punto de constriccion.",
-                     obs->moments.cog, res.pred_cog_hz);
+                     "CoG agudo (%.0f vs %.0f Hz, pico %.0f Hz): retrae el punto de constriccion.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz);
         } else {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "CoG demasiado grave (%.0f vs %.0f Hz): adelanta la lengua hacia el paladar/alveolos.",
-                     obs->moments.cog, res.pred_cog_hz);
+                     "CoG grave (%.0f vs %.0f Hz, pico %.0f Hz): adelanta la lengua hacia paladar/alveolos.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz);
         }
     } else if (target->pclass == PHONEME_STOP) {
         if (obs->vot_ms < 0.0) {
@@ -308,6 +700,12 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
             snprintf(res.feedback, sizeof(res.feedback),
                      "No se detecto VOT claro. Selecciona desde la explosion hasta la vocal.");
         } else {
+            const char *place = classify_stop_locus(obs->f2_onset_hz, obs->formants.freq[1], profile->alpha_nearey);
+            char locus_tag[64] = "";
+            if (place[0] != '\0') {
+                snprintf(locus_tag, sizeof(locus_tag), " | Locus F2=%.0f Hz (%s)", obs->f2_onset_hz, place);
+            }
+
             double mid = 0.5 * (target->vot_min_ms + target->vot_max_ms);
             double half = 0.5 * (target->vot_max_ms - target->vot_min_ms);
             if (obs->vot_ms >= target->vot_min_ms && obs->vot_ms <= target->vot_max_ms) {
@@ -315,8 +713,8 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                 res.score_0_100 = 95.0;
                 res.pass = 1;
                 snprintf(res.feedback, sizeof(res.feedback),
-                         "VOT correcto (%.1f ms, rango %.0f-%.0f ms).",
-                         obs->vot_ms, target->vot_min_ms, target->vot_max_ms);
+                         "VOT correcto (%.1f ms, rango %.0f-%.0f ms)%s.",
+                         obs->vot_ms, target->vot_min_ms, target->vot_max_ms, locus_tag);
             } else {
                 double err = (obs->vot_ms < target->vot_min_ms)
                                  ? (target->vot_min_ms - obs->vot_ms)
@@ -326,18 +724,62 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                 res.pass = 0;
                 snprintf(res.feedback, sizeof(res.feedback),
                          obs->vot_ms < target->vot_min_ms
-                             ? "VOT corto (%.1f ms): falta aspiracion, solta mas aire."
-                             : "VOT largo (%.1f ms): demasiada aspiracion para consonante no aspirada.",
-                         obs->vot_ms);
+                             ? "VOT corto (%.1f ms): falta aspiracion, solta mas aire%s."
+                             : "VOT largo (%.1f ms): demasiada aspiracion para no aspirada%s.",
+                         obs->vot_ms, locus_tag);
             }
         }
     } else if (target->pclass == PHONEME_TONE) {
-        if (!obs->pitch.voiced) {
-            res.mahalanobis_dist = 5.0;
-            res.score_0_100 = 0.0;
-            snprintf(res.feedback, sizeof(res.feedback),
-                     "No se detecto F0 sonoro en el segmento seleccionado.");
-        } else {
+        /* Dynamic Chao (1930) contour evaluation over time-normalized F0(tau) */
+        double sq_err = 0.0;
+        int n_pts = 0;
+        double err_start = 0.0, err_end = 0.0;
+        int n_start = 0, n_end = 0;
+
+        for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
+            if (!obs->pitch_contour.voiced[i] || obs->pitch_contour.f0_hz[i] <= 0.0) continue;
+            double tau = (double)i / (double)(PRON_CONTOUR_POINTS - 1);
+            /* Piecewise-linear Chao target through (0, start) -> (0.5, mid) -> (1, end) */
+            double t_ref = (tau <= 0.5)
+                               ? (target->chao_start + (target->chao_mid - target->chao_start) * (tau * 2.0))
+                               : (target->chao_mid + (target->chao_end - target->chao_mid) * ((tau - 0.5) * 2.0));
+            double t_obs = phon_hz_to_chao_t(obs->pitch_contour.f0_hz[i], profile->f0_min_hz, profile->f0_max_hz);
+            res.chao_obs[i] = t_obs;
+            res.chao_valid[i] = 1;
+            double d = t_obs - t_ref;
+            sq_err += d * d;
+            n_pts++;
+            if (i <= 2) { err_start += d; n_start++; }
+            if (i >= PRON_CONTOUR_POINTS - 3) { err_end += d; n_end++; }
+        }
+
+        if (n_pts >= 3) {
+            res.has_chao_contour = 1;
+            double rmse = sqrt(sq_err / (double)n_pts);
+            res.mahalanobis_dist = rmse;
+            res.score_0_100 = 100.0 * exp(-0.45 * rmse * rmse);
+            res.pass = (rmse <= 0.90);
+
+            if (res.pass) {
+                snprintf(res.feedback, sizeof(res.feedback),
+                         "Contorno tonal [%s] correcto! RMSE=%.2f niveles Chao (%d pts).",
+                         target->ipa, rmse, n_pts);
+            } else {
+                double es = (n_start > 0) ? (err_start / (double)n_start) : 0.0;
+                double ee = (n_end > 0) ? (err_end / (double)n_end) : 0.0;
+                if (fabs(es) >= fabs(ee)) {
+                    snprintf(res.feedback, sizeof(res.feedback),
+                             es < 0.0 ? "Tono [%s] (RMSE=%.2f): empezo muy grave, arranca mas alto."
+                                      : "Tono [%s] (RMSE=%.2f): empezo muy agudo, arranca mas bajo.",
+                             target->ipa, rmse);
+                } else {
+                    snprintf(res.feedback, sizeof(res.feedback),
+                             ee < 0.0 ? "Tono [%s] (RMSE=%.2f): falta subida al final del contorno."
+                                      : "Tono [%s] (RMSE=%.2f): no baja lo suficiente hacia el final.",
+                             target->ipa, rmse);
+                }
+            }
+        } else if (obs->pitch.voiced) {
             double t_val = phon_hz_to_chao_t(obs->pitch.f0_hz, profile->f0_min_hz, profile->f0_max_hz);
             double err = fabs(t_val - target->chao_mid);
             res.mahalanobis_dist = err;
@@ -346,6 +788,11 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
             snprintf(res.feedback, sizeof(res.feedback),
                      "F0=%.1f Hz -> Chao T=%.1f (objetivo medio %.1f).",
                      obs->pitch.f0_hz, t_val, target->chao_mid);
+        } else {
+            res.mahalanobis_dist = 5.0;
+            res.score_0_100 = 0.0;
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "No se detecto F0 sonoro en el segmento seleccionado.");
         }
     }
 

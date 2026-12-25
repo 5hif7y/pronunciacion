@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 
-#define PRON_MAX_FORMANTS 5
+#define PRON_MAX_FORMANTS   5
+#define PRON_CONTOUR_POINTS 11
 
 typedef struct {
     double re;
@@ -15,31 +16,44 @@ typedef struct {
 } DspComplex;
 
 typedef struct {
-    double cog;       /* M1: Center of Gravity (Hz) */
-    double std_dev;   /* M2: Spectral standard deviation (Hz) */
-    double skewness;  /* M3: Spectral skewness */
-    double kurtosis;  /* M4: Excess spectral kurtosis */
+    double cog;                   /* M1: Center of Gravity (Hz) */
+    double std_dev;               /* M2: Spectral standard deviation (Hz) */
+    double skewness;              /* M3: Spectral skewness */
+    double kurtosis;              /* M4: Excess spectral kurtosis */
+    double peak_hz;               /* Main spectral peak frequency (Hz) (Fant 1960) */
+    double energy_ratio_low_high; /* Energy ratio (<4 kHz vs >4 kHz) in dB */
 } SpectralMoments;
 
 typedef struct {
     double freq[PRON_MAX_FORMANTS];      /* F1..F5 in Hz (0 if unavailable) */
     double bandwidth[PRON_MAX_FORMANTS]; /* Bandwidths in Hz */
     int count;
+    int selected_lpc_order;              /* Optimal Burg LPC order p* in {10, 12, 14} (Gao 2020) */
 } FormantResult;
 
 typedef struct {
-    double f0_hz;           /* Fundamental frequency in Hz (0 if unvoiced) */
-    double voicing_strength;/* Autocorrelation peak in [0, 1] */
+    double f0_hz;            /* Fundamental frequency in Hz (0 if unvoiced) */
+    double voicing_strength; /* Autocorrelation peak in [0, 1] */
     int voiced;
 } PitchResult;
 
 typedef struct {
-    FormantResult formants;
+    double f0_hz[PRON_CONTOUR_POINTS]; /* Time-normalized F0(tau) contour, octave-filtered */
+    int voiced[PRON_CONTOUR_POINTS];
+    int count_voiced;
+} PitchContour;
+
+typedef struct {
+    FormantResult formants;        /* Steady-state formants (central 60%, multi-order median) */
+    FormantResult formants_onset;  /* +20 ms from start (diphthongs, Patzold & Simpson 1997) */
+    FormantResult formants_offset; /* -20 ms from end (diphthongs, Patzold & Simpson 1997) */
+    double f2_onset_hz;            /* F2 at first glottal pulse post-VOT (Sussman 1993 locus) */
     SpectralMoments moments;
     PitchResult pitch;
+    PitchContour pitch_contour;
     double rms_db;
-    double zcr;             /* Zero-crossing rate */
-    double vot_ms;          /* Estimated Voice Onset Time in ms (-1 if N/A) */
+    double zcr;                    /* Zero-crossing rate */
+    double vot_ms;                 /* Estimated Voice Onset Time in ms (-1 if N/A) */
     double duration_ms;
 } AcousticAnalysis;
 
@@ -53,7 +67,7 @@ void dsp_window_gaussian(double *x, size_t n, double edge_val);
 /* Pre-emphasis filter: y[n] = x[n] - alpha * x[n-1] (Praat uses 50 Hz cutoff) */
 void dsp_preemphasis(double *x, size_t n, int sample_rate, double from_freq_hz);
 
-/* Spectral moments M1..M4 over [min_hz, max_hz] (Forrest 1988, Jongman 2000) */
+/* Spectral moments M1..M4 + peak + <4kHz/>4kHz energy ratio over [min_hz, max_hz] */
 SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_rate,
                                      double min_hz, double max_hz);
 
@@ -61,13 +75,18 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
  * Computes LPC coefficients a[0..order-1] (where A(z) = 1 + sum a[k] z^{-(k+1)}) */
 double dsp_burg_lpc(const double *x, size_t n, int order, double *a_out);
 
-/* Extract formants F1..F5 from a speech segment via pre-emphasis + Burg LPC + root finding */
+/* Extract formants F1..F5 via multi-order Burg LPC (p in {10,12,14}) over central 60%,
+ * physiological bandwidth filtering (Fant 1960) and voiced-frame median (Eide & Gish 1996). */
 FormantResult dsp_extract_formants_burg(const float *samples, size_t n, int sample_rate,
                                         double max_formant_hz, int num_formants);
 
 /* Extract pitch F0 via normalized autocorrelation (Praat Boersma 1993 style) */
 PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate,
                                  double min_f0, double max_f0);
+
+/* Extract time-normalized F0(tau) contour with octave-jump filtering (Chao 1930) */
+PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sample_rate,
+                                       double min_f0, double max_f0);
 
 /* Estimate Voice Onset Time (ms) in a stop-vowel segment: burst onset -> first voiced frame */
 double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate);

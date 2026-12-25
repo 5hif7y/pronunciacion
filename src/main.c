@@ -150,7 +150,7 @@ static void refresh_analysis(AppState *app) {
     }
 
     if (!app->has_analysis || fabs(s - app->last_anal_s) > 1e-4 || fabs(e - app->last_anal_e) > 1e-4) {
-        double max_f = (app->profile.alpha_nearey > 1.08) ? 5500.0 : 5000.0;
+        double max_f = phon_profile_max_formant_hz(&app->profile);
         app->last_analysis = dsp_analyze_segment(app->audio.samples, app->audio.num_frames,
                                                  app->audio.sample_rate, s, e, max_f);
         app->last_anal_s = s;
@@ -393,8 +393,8 @@ static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targ
         nui_gfx_draw_text_utf8(app->win, app->font_small, vx[i] + 6, vy[i] - 6, VLAB[i], c);
     }
 
-    /* Plot predicted L2 target if vowel */
-    if (target && target->pclass == PHONEME_VOWEL && jr && jr->pred_f1_hz > 0.0) {
+    /* Plot predicted L2 target if vowel or diphthong */
+    if (target && (target->pclass == PHONEME_VOWEL || target->pclass == PHONEME_DIPHTHONG) && jr && jr->pred_f1_hz > 0.0) {
         double nx = (f2_max - jr->pred_f2_hz) / (f2_max - f2_min);
         double ny = (jr->pred_f1_hz - f1_min) / (f1_max - f1_min);
         int tx = px + (int)round(nx * (double)pw);
@@ -402,10 +402,31 @@ static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targ
         nui_gfx_fill_circle(app->win, tx, ty, 14, 0x30E8A832u);
         nui_gfx_fill_circle(app->win, tx, ty, 5, COL_ACCENT);
         nui_gfx_draw_text_utf8(app->win, app->font_small, tx + 8, ty - 7, target->ipa, COL_ACCENT);
+
+        if (target->pclass == PHONEME_DIPHTHONG && jr->pred_f1_end_hz > 0.0) {
+            double enx = (f2_max - jr->pred_f2_end_hz) / (f2_max - f2_min);
+            double eny = (jr->pred_f1_end_hz - f1_min) / (f1_max - f1_min);
+            int etx = px + (int)round(enx * (double)pw);
+            int ety = py + (int)round(eny * (double)ph);
+            nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, (float)etx, (float)ety, 2.0f, COL_ACCENT);
+            nui_gfx_fill_circle(app->win, etx, ety, 4, COL_ACCENT);
+        }
     }
 
-    /* Plot observed vowel production */
-    if (app->has_analysis && app->last_analysis.formants.count >= 2) {
+    /* Plot observed vowel production (or diphthong trajectory) */
+    if (app->has_analysis && target && target->pclass == PHONEME_DIPHTHONG &&
+        app->last_analysis.formants_onset.count >= 2 && app->last_analysis.formants_offset.count >= 2) {
+        double nx1 = (f2_max - app->last_analysis.formants_onset.freq[1]) / (f2_max - f2_min);
+        double ny1 = (app->last_analysis.formants_onset.freq[0] - f1_min) / (f1_max - f1_min);
+        double nx2 = (f2_max - app->last_analysis.formants_offset.freq[1]) / (f2_max - f2_min);
+        double ny2 = (app->last_analysis.formants_offset.freq[0] - f1_min) / (f1_max - f1_min);
+        int ox1 = px + (int)round(nx1 * (double)pw), oy1 = py + (int)round(ny1 * (double)ph);
+        int ox2 = px + (int)round(nx2 * (double)pw), oy2 = py + (int)round(ny2 * (double)ph);
+        nui_gfx_draw_line_aa(app->win, (float)ox1, (float)oy1, (float)ox2, (float)oy2, 2.0f, COL_BLUE);
+        nui_gfx_fill_circle(app->win, ox1, oy1, 5, COL_BLUE);
+        nui_gfx_fill_circle(app->win, ox2, oy2, 6, COL_BLUE);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, ox2 + 8, oy2 - 7, "TU VOZ", COL_BLUE);
+    } else if (app->has_analysis && app->last_analysis.formants.count >= 2) {
         double of1 = app->last_analysis.formants.freq[0];
         double of2 = app->last_analysis.formants.freq[1];
         double nx = (f2_max - of2) / (f2_max - f2_min);
@@ -414,6 +435,63 @@ static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targ
         int oy = py + (int)round(ny * (double)ph);
         nui_gfx_fill_circle(app->win, ox, oy, 6, COL_BLUE);
         nui_gfx_draw_text_utf8(app->win, app->font_small, ox + 8, oy - 7, "TU VOZ", COL_BLUE);
+    }
+
+    nui_gfx_reset_clip_rect(app->win);
+}
+
+/* Draw Chao (1930) [1..5] Tone Contour Plot: target curve (amber) vs observed contour (blue) */
+static void draw_tone_plot(AppState *app, NuiUiRect r, const L2TargetNorm *target, const JudgeResult *jr) {
+    nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
+    nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF0A0A12u);
+    nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
+
+    int pad = 34;
+    int px = r.x + pad, py = r.y + 20, pw = r.w - pad - 16, ph = r.h - 36;
+    if (pw < 60 || ph < 60) { nui_gfx_reset_clip_rect(app->win); return; }
+
+    nui_gfx_draw_rect(app->win, px, py, pw, ph, COL_BORDER);
+    nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3,
+                           "Contorno Tonal Chao [1..5]  |  Ambar: objetivo  |  Azul: tu voz", COL_TEXT_DIM);
+
+    /* Horizontal Chao grid lines 1..5 */
+    for (int lvl = 1; lvl <= 5; lvl++) {
+        double ny = (5.0 - (double)lvl) / 4.0;
+        int gy = py + (int)round(ny * (double)ph);
+        nui_gfx_draw_line(app->win, px, gy, px + pw, gy, COL_BORDER);
+        char lbl[8];
+        snprintf(lbl, sizeof(lbl), "%d", lvl);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, r.x + 12, gy - 6, lbl, COL_TEXT_DIM);
+    }
+
+    /* Target contour (start -> mid -> end) */
+    if (target) {
+        int x0 = px, x1 = px + pw / 2, x2 = px + pw;
+        int y0 = py + (int)round(((5.0 - target->chao_start) / 4.0) * (double)ph);
+        int y1 = py + (int)round(((5.0 - target->chao_mid) / 4.0) * (double)ph);
+        int y2 = py + (int)round(((5.0 - target->chao_end) / 4.0) * (double)ph);
+        nui_gfx_draw_line_aa(app->win, (float)x0, (float)y0, (float)x1, (float)y1, 2.5f, COL_ACCENT);
+        nui_gfx_draw_line_aa(app->win, (float)x1, (float)y1, (float)x2, (float)y2, 2.5f, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, x0, y0, 4, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, x1, y1, 4, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, x2, y2, 4, COL_ACCENT);
+    }
+
+    /* Observed Chao contour */
+    if (jr && jr->has_chao_contour) {
+        int prev_x = -1, prev_y = -1;
+        for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
+            if (!jr->chao_valid[i]) { prev_x = -1; continue; }
+            double tau = (double)i / (double)(PRON_CONTOUR_POINTS - 1);
+            int cx = px + (int)round(tau * (double)pw);
+            int cy = py + (int)round(((5.0 - jr->chao_obs[i]) / 4.0) * (double)ph);
+            if (prev_x >= 0) {
+                nui_gfx_draw_line_aa(app->win, (float)prev_x, (float)prev_y, (float)cx, (float)cy, 2.0f, COL_BLUE);
+            }
+            nui_gfx_fill_circle(app->win, cx, cy, 4, COL_BLUE);
+            prev_x = cx;
+            prev_y = cy;
+        }
     }
 
     nui_gfx_reset_clip_rect(app->win);
@@ -709,17 +787,19 @@ static void draw_frame(AppState *app) {
                  app->profile.s_cog_hz, app->profile.f0_min_hz, app->profile.f0_max_hz);
         nui_ui_label_ex(ui, prof_lbl, app->font_small, COL_GREEN, NUI_UI_ALIGN_LEFT);
 
-        int cal_w[9] = { 52, 52, 52, 52, 52, 56, 62, 62, 0 };
-        nui_ui_row(ui, 9, cal_w, 24);
+        int cal_w[11] = { 48, 48, 48, 48, 48, 52, 54, 54, 56, 56, 0 };
+        nui_ui_row(ui, 11, cal_w, 24);
         static const char *cal_btns[5] = { "L1 /i/", "L1 /e/", "L1 /a/", "L1 /o/", "L1 /u/" };
         for (int v = 0; v < 5; v++) {
             if (nui_ui_button(ui, cal_btns[v]) && app->has_analysis && app->last_analysis.formants.count >= 2) {
-                phon_profile_set_l1_vowel(&app->profile, v,
-                                          app->last_analysis.formants.freq[0],
-                                          app->last_analysis.formants.freq[1],
-                                          app->last_analysis.formants.freq[2]);
-                snprintf(app->status_msg, sizeof(app->status_msg), "Calibrada %s (F1=%.0f F2=%.0f)",
-                         cal_btns[v], app->last_analysis.formants.freq[0], app->last_analysis.formants.freq[1]);
+                phon_profile_set_l1_vowel_ex(&app->profile, v,
+                                             app->last_analysis.formants.freq[0],
+                                             app->last_analysis.formants.freq[1],
+                                             app->last_analysis.formants.freq[2],
+                                             app->last_analysis.formants.freq[3]);
+                snprintf(app->status_msg, sizeof(app->status_msg), "Calibrada %s (rep %d: F1=%.0f F2=%.0f)",
+                         cal_btns[v], app->profile.l1_vowel_reps[v],
+                         app->profile.l1_f1[v], app->profile.l1_f2[v]);
             }
         }
         if (nui_ui_button(ui, "L1 /s/") && app->has_analysis) {
@@ -731,6 +811,24 @@ static void draw_frame(AppState *app) {
         }
         if (nui_ui_button(ui, "F0 max") && app->has_analysis && app->last_analysis.pitch.voiced) {
             app->profile.f0_max_hz = app->last_analysis.pitch.f0_hz;
+        }
+        if (nui_ui_button(ui, "Guardar")) {
+            char *path = nui_wsi_show_save_file_dialog_ex(app->win, "Guardar perfil L1", "JSON (*.json)\0*.json\0", "json");
+            if (path) {
+                if (phon_profile_save_json(&app->profile, path) == 0)
+                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil guardado: %s", path);
+                nui_wsi_free(path);
+            }
+        }
+        if (nui_ui_button(ui, "Cargar")) {
+            char *path = nui_wsi_show_open_file_dialog(app->win, "Cargar perfil L1", "JSON (*.json)\0*.json\0");
+            if (path) {
+                if (phon_profile_load_json(&app->profile, path) == 0) {
+                    app->has_analysis = 0;
+                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil cargado: %s", path);
+                }
+                nui_wsi_free(path);
+            }
         }
         if (nui_ui_button(ui, "Reset")) phon_profile_init_default(&app->profile);
 
@@ -744,8 +842,8 @@ static void draw_frame(AppState *app) {
             app->target_idx = 0;
         }
         int n_targets = phon_get_target_count((TargetLanguage)app->target_lang);
-        const char *t_labels[16];
-        for (int i = 0; i < n_targets && i < 16; i++) {
+        const char *t_labels[32];
+        for (int i = 0; i < n_targets && i < 32; i++) {
             t_labels[i] = phon_get_target((TargetLanguage)app->target_lang, i)->label;
         }
         nui_ui_select(ui, "target_sel", t_labels, n_targets, &app->target_idx);
@@ -761,9 +859,10 @@ static void draw_frame(AppState *app) {
             const AcousticAnalysis *a = &app->last_analysis;
             char meas[256];
             snprintf(meas, sizeof(meas),
-                     "Medido: F1=%.0f F2=%.0f F3=%.0f Hz | CoG=%.0f Hz | F0=%.1f Hz | VOT=%.1f ms",
-                     a->formants.freq[0], a->formants.freq[1], a->formants.freq[2],
-                     a->moments.cog, a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->vot_ms);
+                     "F1=%.0f F2=%.0f F3=%.0f F4=%.0f Hz (p=%d) | CoG=%.0f | F0=%.1f | VOT=%.1f | %.0f ms",
+                     a->formants.freq[0], a->formants.freq[1], a->formants.freq[2], a->formants.freq[3],
+                     a->formants.selected_lpc_order, a->moments.cog,
+                     a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->vot_ms, a->duration_ms);
             nui_ui_label_ex(ui, meas, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
 
             int vw[3] = { 90, 120, 0 };
@@ -775,10 +874,14 @@ static void draw_frame(AppState *app) {
             nui_ui_label_dim(ui, "Selecciona una region en la forma de onda para analizar formantes, CoG, F0 y VOT.");
         }
 
-        /* 4. F1-F2 Vowel Triangle Plot */
+        /* 4. F1-F2 Vowel Triangle Plot or Chao Tone Contour Plot */
         nui_ui_row(ui, 1, (const int[]){0}, 180);
         NuiUiRect plot_r = nui_ui_next_rect(ui);
-        draw_vowel_plot(app, plot_r, target, &jr);
+        if (target && target->pclass == PHONEME_TONE) {
+            draw_tone_plot(app, plot_r, target, &jr);
+        } else {
+            draw_vowel_plot(app, plot_r, target, &jr);
+        }
     } else if (app->right_tab == 1) {
         nui_ui_label_dim(ui, "Click en un separador para dividir o unir oraciones:");
         if (nui_ui_button(ui, "Re-detectar por puntuacion")) align_redetect_breaks(&app->proj);

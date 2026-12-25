@@ -14,6 +14,32 @@ static size_t next_pow2(size_t n) {
     return p;
 }
 
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+static double median_of(double *vals, int n) {
+    if (n <= 0) return 0.0;
+    qsort(vals, (size_t)n, sizeof(double), cmp_double);
+    if (n % 2 == 1) return vals[n / 2];
+    return 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
+}
+
+static double stddev_of(const double *vals, int n) {
+    if (n < 2) return 0.0;
+    double mean = 0.0;
+    for (int i = 0; i < n; i++) mean += vals[i];
+    mean /= (double)n;
+    double v = 0.0;
+    for (int i = 0; i < n; i++) {
+        double d = vals[i] - mean;
+        v += d * d;
+    }
+    return sqrt(v / (double)(n - 1));
+}
+
 void dsp_fft(DspComplex *buf, size_t n, int inverse) {
     if (n <= 1) return;
 
@@ -90,9 +116,13 @@ void dsp_preemphasis(double *x, size_t n, int sample_rate, double from_freq_hz) 
     }
 }
 
+/* TODO(biblio): Validar ventaneo multi-taper / promediado temporal de espectros
+ * de fricativas y ventanas de analisis de burst con Forrest et al. (1988),
+ * Jongman et al. (2000) y Shadle (1991) [docs/textos-adeudados.md #1]. */
 SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_rate,
                                      double min_hz, double max_hz) {
-    SpectralMoments res = {0.0, 0.0, 0.0, 0.0};
+    SpectralMoments res;
+    memset(&res, 0, sizeof(res));
     if (!samples || n < 16 || sample_rate <= 0) return res;
 
     size_t nfft = next_pow2(n < 256 ? 256 : n);
@@ -125,12 +155,32 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
 
     double total_p = 0.0;
     double m1 = 0.0;
+    double max_p = -1.0;
+    double peak_f = 0.0;
+    double e_low = 0.0;  /* < 4000 Hz */
+    double e_high = 0.0; /* >= 4000 Hz */
+
     for (size_t k = 1; k <= half; k++) {
         double f = (double)k * df;
         if (f < min_hz || f > max_hz) continue;
         double p = fft[k].re * fft[k].re + fft[k].im * fft[k].im;
         total_p += p;
         m1 += f * p;
+        if (p > max_p) {
+            max_p = p;
+            peak_f = f;
+        }
+        if (f < 4000.0) e_low += p;
+        else e_high += p;
+    }
+
+    res.peak_hz = peak_f;
+    if (e_low > 1e-20 && e_high > 1e-20) {
+        res.energy_ratio_low_high = 10.0 * log10(e_low / e_high);
+    } else if (e_low > 1e-20) {
+        res.energy_ratio_low_high = 40.0;
+    } else if (e_high > 1e-20) {
+        res.energy_ratio_low_high = -40.0;
     }
 
     if (total_p > 1e-20) {
@@ -239,7 +289,6 @@ static double c_abs(DspComplex a) { return hypot(a.re, a.im); }
 /* Find all roots of monic polynomial P(z) = z^p + a[0]*z^{p-1} + ... + a[p-1]
  * using Aberth-Ehrlich iteration. */
 static void find_poly_roots(const double *a, int p, DspComplex *roots) {
-    /* Initial guesses on a circle of radius 0.9 with asymmetric phase offset */
     for (int i = 0; i < p; i++) {
         double ang = 2.0 * M_PI * ((double)i + 0.13) / (double)p;
         roots[i].re = 0.9 * cos(ang);
@@ -250,7 +299,6 @@ static void find_poly_roots(const double *a, int p, DspComplex *roots) {
         double max_step = 0.0;
         for (int i = 0; i < p; i++) {
             DspComplex z = roots[i];
-            /* Horner evaluation of P(z) and P'(z) */
             DspComplex pz = {1.0, 0.0};
             DspComplex dpz = {0.0, 0.0};
             for (int k = 0; k < p; k++) {
@@ -279,7 +327,7 @@ static void find_poly_roots(const double *a, int p, DspComplex *roots) {
     }
 }
 
-/* Simple linear-phase sinc lowpass resampler to target_sr (matches Praat's
+/* Linear-phase sinc lowpass resampler to target_sr (matches Praat's
  * resampling to 2 * max_formant_hz before Burg LPC). */
 static double *resample_for_formants(const float *in, size_t in_n, int in_sr,
                                      int out_sr, size_t *out_n_ptr) {
@@ -300,7 +348,7 @@ static double *resample_for_formants(const float *in, size_t in_n, int in_sr,
     double *out = (double *)calloc(out_n, sizeof(double));
     if (!out) return NULL;
 
-    double cutoff = 0.48 / ratio; /* normalized to in_sr */
+    double cutoff = 0.48 / ratio;
     int half_win = (int)ceil(8.0 * ratio);
     if (half_win > 64) half_win = 64;
 
@@ -325,84 +373,61 @@ static double *resample_for_formants(const float *in, size_t in_n, int in_sr,
     return out;
 }
 
-FormantResult dsp_extract_formants_burg(const float *samples, size_t n, int sample_rate,
-                                        double max_formant_hz, int num_formants) {
+/* Extract formants from a single resampled frame with a given LPC order,
+ * applying physiological bandwidth filters (Fant 1960, Tables 2.31-1 & 2.34-1). */
+static FormantResult extract_formants_frame(const double *buf, size_t win_n, int target_sr,
+                                            double max_formant_hz, int order, int num_formants) {
     FormantResult res;
     memset(&res, 0, sizeof(res));
-    if (!samples || n < 32 || sample_rate <= 0) return res;
-    if (max_formant_hz <= 1000.0) max_formant_hz = 5000.0;
-    if (num_formants <= 0 || num_formants > PRON_MAX_FORMANTS) num_formants = 5;
-
-    int target_sr = (int)round(2.0 * max_formant_hz);
-    if (target_sr > sample_rate) target_sr = sample_rate;
-
-    size_t rn = 0;
-    double *buf = resample_for_formants(samples, n, sample_rate, target_sr, &rn);
-    if (!buf || rn < 32) {
-        free(buf);
-        return res;
-    }
-
-    /* Take a central 40 ms analysis window (or full segment if shorter) */
-    size_t win_n = (size_t)round(0.040 * (double)target_sr);
-    if (win_n > rn) win_n = rn;
-    if (win_n < 32) win_n = rn;
-    size_t offset = (rn - win_n) / 2;
+    res.selected_lpc_order = order;
+    if (!buf || win_n < 24 || order < 4 || order > 20) return res;
+    if ((size_t)order >= win_n - 2) order = (int)win_n - 3;
 
     double *frame = (double *)malloc(win_n * sizeof(double));
-    if (!frame) {
-        free(buf);
-        return res;
-    }
-    memcpy(frame, buf + offset, win_n * sizeof(double));
-    free(buf);
+    if (!frame) return res;
+    memcpy(frame, buf, win_n * sizeof(double));
 
-    /* Remove DC, pre-emphasis from 50 Hz, Gaussian window (Praat standard) */
     double mean = 0.0;
     for (size_t i = 0; i < win_n; i++) mean += frame[i];
     mean /= (double)win_n;
     for (size_t i = 0; i < win_n; i++) frame[i] -= mean;
 
+    /* Pre-emphasis from 50 Hz (+6 dB/oct compensates net -6 dB/oct source+radiation, Fant 1960) */
     dsp_preemphasis(frame, win_n, target_sr, 50.0);
     dsp_window_gaussian(frame, win_n, exp(-12.0));
 
-    int order = 2 * num_formants;
-    if ((size_t)order >= win_n - 2) order = (int)win_n - 3;
-    if (order < 4) {
-        free(frame);
-        return res;
-    }
-
-    double a[2 * PRON_MAX_FORMANTS + 2];
-    DspComplex roots[2 * PRON_MAX_FORMANTS + 2];
+    double a[24];
+    DspComplex roots[24];
     dsp_burg_lpc(frame, win_n, order, a);
     free(frame);
 
     find_poly_roots(a, order, roots);
 
-    /* Extract candidate formants from complex conjugate pairs in upper half-plane */
-    double cand_f[2 * PRON_MAX_FORMANTS];
-    double cand_bw[2 * PRON_MAX_FORMANTS];
+    double cand_f[24];
+    double cand_bw[24];
     int cand_n = 0;
 
     for (int i = 0; i < order; i++) {
         if (roots[i].im <= 1e-6) continue;
         double r = c_abs(roots[i]);
         if (r <= 1e-6) continue;
-        /* Reflect unstable poles inside unit circle (Praat convention) */
         if (r > 1.0) r = 1.0 / r;
         double ang = atan2(roots[i].im, roots[i].re);
         double freq = ang * (double)target_sr / (2.0 * M_PI);
         double bw = -(double)target_sr / M_PI * log(r);
 
-        if (freq > 90.0 && freq < (max_formant_hz - 50.0) && bw > 0.0 && bw < 700.0) {
-            cand_f[cand_n] = freq;
-            cand_bw[cand_n] = bw;
-            cand_n++;
-        }
+        /* Physical floor F1 >= 150 Hz (vibrating vocal-tract walls, Fant 1960) */
+        if (freq < 140.0 || freq >= (max_formant_hz - 50.0)) continue;
+        /* Physiological bandwidth bounds (Fant 1960): reject spurious poles */
+        double bw_min = (freq < 1500.0) ? 15.0 : 20.0;
+        double bw_max = (freq < 2200.0) ? 380.0 : 500.0;
+        if (bw < bw_min || bw > bw_max) continue;
+
+        cand_f[cand_n] = freq;
+        cand_bw[cand_n] = bw;
+        cand_n++;
     }
 
-    /* Sort candidates ascending by frequency */
     for (int i = 0; i < cand_n - 1; i++) {
         for (int j = i + 1; j < cand_n; j++) {
             if (cand_f[j] < cand_f[i]) {
@@ -421,6 +446,143 @@ FormantResult dsp_extract_formants_burg(const float *samples, size_t n, int samp
     return res;
 }
 
+/* Multi-order Burg LPC formant extractor:
+ * - Evaluates orders p in {10, 12, 14} over the central 60% (20%-80%) of the segment.
+ * - Selects p* minimizing RSS = sqrt(sd(F1)^2 + sd(F2)^2 + sd(F3)^2) (Gao et al. 2020).
+ * - Aggregates per-formant medians over high-voicing frames (Eide & Gish 1996; Wakita 1977). */
+FormantResult dsp_extract_formants_burg(const float *samples, size_t n, int sample_rate,
+                                        double max_formant_hz, int num_formants) {
+    FormantResult res;
+    memset(&res, 0, sizeof(res));
+    if (!samples || n < 32 || sample_rate <= 0) return res;
+    if (max_formant_hz <= 1000.0) max_formant_hz = 5000.0;
+    if (num_formants <= 0 || num_formants > PRON_MAX_FORMANTS) num_formants = 5;
+
+    int target_sr = (int)round(2.0 * max_formant_hz);
+    if (target_sr > sample_rate) target_sr = sample_rate;
+
+    size_t rn = 0;
+    double *buf = resample_for_formants(samples, n, sample_rate, target_sr, &rn);
+    if (!buf || rn < 32) {
+        free(buf);
+        return res;
+    }
+
+    size_t win_n = (size_t)round(0.035 * (double)target_sr);
+    if (win_n > rn) win_n = rn;
+    if (win_n < 32) win_n = rn;
+
+    /* Central 60% [20%, 80%] frame centers */
+    const int MAX_FRAMES = 9;
+    size_t c_start = (size_t)floor(0.20 * (double)rn);
+    size_t c_end   = (size_t)ceil(0.80 * (double)rn);
+    if (c_end <= c_start || rn < win_n + 16) {
+        size_t offset = (rn - win_n) / 2;
+        res = extract_formants_frame(buf + offset, win_n, target_sr, max_formant_hz, 2 * num_formants, num_formants);
+        free(buf);
+        return res;
+    }
+
+    size_t frame_offsets[9];
+    double frame_voicing[9];
+    int n_frames = 0;
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        double frac = (MAX_FRAMES > 1) ? ((double)f / (double)(MAX_FRAMES - 1)) : 0.5;
+        size_t center = c_start + (size_t)round(frac * (double)(c_end - c_start));
+        size_t off = (center > win_n / 2) ? (center - win_n / 2) : 0;
+        if (off + win_n > rn) off = rn - win_n;
+        if (n_frames > 0 && off == frame_offsets[n_frames - 1]) continue;
+        frame_offsets[n_frames] = off;
+
+        /* Estimate voicing strength on corresponding original audio slice */
+        double t_center = (double)(off + win_n / 2) / (double)target_sr;
+        size_t orig_win = (size_t)round(0.045 * (double)sample_rate);
+        if (orig_win > n) orig_win = n;
+        size_t orig_c = (size_t)round(t_center * (double)sample_rate);
+        size_t orig_off = (orig_c > orig_win / 2) ? (orig_c - orig_win / 2) : 0;
+        if (orig_off + orig_win > n) orig_off = n - orig_win;
+        PitchResult pr = dsp_extract_pitch_ac(samples + orig_off, orig_win, sample_rate, 75.0, 500.0);
+        frame_voicing[n_frames] = pr.voiced ? pr.voicing_strength : 0.0;
+        n_frames++;
+    }
+
+    if (n_frames < 2) {
+        size_t offset = (rn - win_n) / 2;
+        res = extract_formants_frame(buf + offset, win_n, target_sr, max_formant_hz, 2 * num_formants, num_formants);
+        free(buf);
+        return res;
+    }
+
+    /* Count high-voicing frames (pv > 0.65; Eide & Gish 1996 prefer pv > 0.8 when available) */
+    int high_v_count = 0;
+    for (int f = 0; f < n_frames; f++) {
+        if (frame_voicing[f] > 0.65) high_v_count++;
+    }
+    int use_voicing_gate = (high_v_count >= 3);
+
+    /* Multi-order selection: p in {10, 12, 14} minimizing RSS of (F1, F2, F3) */
+    static const int ORDERS[3] = {10, 12, 14};
+    double best_rss = 1e18;
+    FormantResult best_res;
+    memset(&best_res, 0, sizeof(best_res));
+
+    for (int oi = 0; oi < 3; oi++) {
+        int ord = ORDERS[oi];
+        if ((size_t)ord >= win_n - 4) continue;
+
+        double fvals[PRON_MAX_FORMANTS][9];
+        double bvals[PRON_MAX_FORMANTS][9];
+        int fcnt[PRON_MAX_FORMANTS] = {0};
+
+        for (int f = 0; f < n_frames; f++) {
+            if (use_voicing_gate && frame_voicing[f] <= 0.65) continue;
+            FormantResult fr = extract_formants_frame(buf + frame_offsets[f], win_n,
+                                                      target_sr, max_formant_hz, ord, num_formants);
+            for (int k = 0; k < fr.count && k < num_formants; k++) {
+                fvals[k][fcnt[k]] = fr.freq[k];
+                bvals[k][fcnt[k]] = fr.bandwidth[k];
+                fcnt[k]++;
+            }
+        }
+
+        if (fcnt[0] < 2 || fcnt[1] < 2) continue;
+
+        double sd1 = stddev_of(fvals[0], fcnt[0]);
+        double sd2 = stddev_of(fvals[1], fcnt[1]);
+        double sd3 = (fcnt[2] >= 2) ? stddev_of(fvals[2], fcnt[2]) : 250.0;
+        /* Slightly penalize missing F3 so orders that capture F1..F3 win cleanly */
+        double penalty = (fcnt[2] < 2) ? 150.0 : 0.0;
+        double rss = sqrt(sd1 * sd1 + sd2 * sd2 + sd3 * sd3) + penalty;
+
+        if (rss < best_rss) {
+            best_rss = rss;
+            memset(&best_res, 0, sizeof(best_res));
+            best_res.selected_lpc_order = ord;
+            int c = 0;
+            for (int k = 0; k < num_formants; k++) {
+                if (fcnt[k] > 0) {
+                    best_res.freq[k] = median_of(fvals[k], fcnt[k]);
+                    best_res.bandwidth[k] = median_of(bvals[k], fcnt[k]);
+                    c = k + 1;
+                } else {
+                    break;
+                }
+            }
+            best_res.count = c;
+        }
+    }
+
+    if (best_res.count == 0) {
+        size_t offset = (rn - win_n) / 2;
+        best_res = extract_formants_frame(buf + offset, win_n, target_sr, max_formant_hz, 2 * num_formants, num_formants);
+    }
+
+    free(buf);
+    return best_res;
+}
+
+/* TODO(biblio): Validar parametros de piso de silencio, costo de salto de octava
+ * y ventana de autocorrelacion con Boersma (1993) [docs/textos-adeudados.md #2]. */
 PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate,
                                  double min_f0, double max_f0) {
     PitchResult res = {0.0, 0.0, 0};
@@ -428,7 +590,6 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
     if (min_f0 <= 20.0) min_f0 = 75.0;
     if (max_f0 <= min_f0) max_f0 = 500.0;
 
-    /* Analyze central 60 ms window if segment is longer */
     size_t win_n = (size_t)round(0.060 * (double)sample_rate);
     if (win_n > n) win_n = n;
     size_t offset = (n - win_n) / 2;
@@ -459,7 +620,6 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
         return res;
     }
 
-    /* Normalized autocorrelation (divided by window autocorrelation for unbiasedness) */
     size_t best_lag = 0;
     double best_val = -1.0;
     for (size_t lag = min_lag; lag <= max_lag; lag++) {
@@ -476,7 +636,6 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
     }
 
     if (best_lag > min_lag && best_lag < max_lag && best_val > 0.35) {
-        /* Parabolic interpolation around peak */
         double y0 = ac[best_lag - 1];
         double y1 = ac[best_lag];
         double y2 = ac[best_lag + 1];
@@ -495,10 +654,60 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
     return res;
 }
 
+/* Extract time-normalized F0(tau) contour (Chao 1930) with octave-jump correction
+ * to mitigate creaky-voice halving errors in Mandarin Tone 3 [214]. */
+PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sample_rate,
+                                       double min_f0, double max_f0) {
+    PitchContour pc;
+    memset(&pc, 0, sizeof(pc));
+    if (!samples || n < 64 || sample_rate <= 0) return pc;
+    if (min_f0 <= 20.0) min_f0 = 75.0;
+    if (max_f0 <= min_f0) max_f0 = 500.0;
+
+    size_t win_n = (size_t)round(0.045 * (double)sample_rate);
+    if (win_n > n) win_n = n;
+
+    double valid_f0[PRON_CONTOUR_POINTS];
+    int n_valid = 0;
+
+    for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
+        /* Sample from 10% to 90% of the segment to avoid consonant edge perturbations */
+        double frac = 0.10 + 0.80 * ((double)i / (double)(PRON_CONTOUR_POINTS - 1));
+        size_t center = (size_t)round(frac * (double)n);
+        size_t off = (center > win_n / 2) ? (center - win_n / 2) : 0;
+        if (off + win_n > n) off = n - win_n;
+
+        PitchResult pr = dsp_extract_pitch_ac(samples + off, win_n, sample_rate, min_f0, max_f0);
+        if (pr.voiced && pr.f0_hz > 0.0) {
+            pc.f0_hz[i] = pr.f0_hz;
+            pc.voiced[i] = 1;
+            valid_f0[n_valid++] = pr.f0_hz;
+        }
+    }
+    pc.count_voiced = n_valid;
+
+    /* Octave-jump filter relative to contour median */
+    if (n_valid >= 3) {
+        double med = median_of(valid_f0, n_valid);
+        for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
+            if (!pc.voiced[i]) continue;
+            double f = pc.f0_hz[i];
+            if (f < 0.58 * med && (2.0 * f) <= max_f0) {
+                pc.f0_hz[i] = 2.0 * f;
+            } else if (f > 1.72 * med && (0.5 * f) >= min_f0) {
+                pc.f0_hz[i] = 0.5 * f;
+            }
+        }
+    }
+
+    return pc;
+}
+
+/* TODO(biblio): Refinar detector de burst y primer pulso glotal con criterios
+ * empiricos de Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
 double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
     if (!samples || n < (size_t)(sample_rate / 25) || sample_rate <= 0) return -1.0;
 
-    /* Find burst onset: first 2 ms frame exceeding 15% of peak RMS */
     size_t step = (size_t)(sample_rate / 500); /* 2 ms */
     if (step < 8) step = 8;
     size_t n_frames = n / step;
@@ -533,7 +742,6 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
     free(rms);
     if (burst_frame < 0) return -1.0;
 
-    /* Scan forward from burst in 5 ms steps for first periodic voiced window (20 ms) */
     size_t win = (size_t)(sample_rate / 50); /* 20 ms */
     size_t hop = (size_t)(sample_rate / 200); /* 5 ms */
     size_t burst_sample = (size_t)burst_frame * step;
@@ -582,7 +790,28 @@ AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, 
     out.formants = dsp_extract_formants_burg(seg, len, sample_rate, max_formant_hz, 5);
     out.moments = dsp_spectral_moments(seg, len, sample_rate, 300.0, 0.48 * (double)sample_rate);
     out.pitch = dsp_extract_pitch_ac(seg, len, sample_rate, 75.0, 500.0);
+    out.pitch_contour = dsp_extract_pitch_contour(seg, len, sample_rate, 75.0, 500.0);
     out.vot_ms = dsp_estimate_vot_ms(seg, len, sample_rate);
+
+    /* Diphthong onset (+20 ms) and offset (-20 ms) formants (Patzold & Simpson 1997) */
+    size_t win_40ms = (size_t)round(0.040 * (double)sample_rate);
+    if (len >= win_40ms * 2) {
+        out.formants_onset = dsp_extract_formants_burg(seg, win_40ms, sample_rate, max_formant_hz, 4);
+        out.formants_offset = dsp_extract_formants_burg(seg + (len - win_40ms), win_40ms, sample_rate, max_formant_hz, 4);
+    } else {
+        out.formants_onset = out.formants;
+        out.formants_offset = out.formants;
+    }
+
+    /* F2 onset at first glottal pulse post-VOT (Sussman et al. 1993 locus equations) */
+    if (out.vot_ms >= 0.0) {
+        size_t onset_idx = (size_t)round((out.vot_ms / 1000.0) * (double)sample_rate);
+        size_t win_25ms = (size_t)round(0.025 * (double)sample_rate);
+        if (onset_idx + win_25ms <= len) {
+            FormantResult fr_on = dsp_extract_formants_burg(seg + onset_idx, win_25ms, sample_rate, max_formant_hz, 4);
+            if (fr_on.count >= 2) out.f2_onset_hz = fr_on.freq[1];
+        }
+    }
 
     return out;
 }

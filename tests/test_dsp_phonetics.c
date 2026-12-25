@@ -32,7 +32,6 @@ static void synth_vowel(float *out, size_t n, int sr, double f0,
 
     int period = (int)round((double)sr / f0);
     for (size_t i = 0; i < n; i++) {
-        /* Glottal impulse train */
         double x = ((int)i % period == 0) ? 1.0 : 0.0;
         for (int k = 0; k < 3; k++) {
             double y = gain[k] * x - a1[k] * y1[k] - a2[k] * y2[k];
@@ -44,29 +43,43 @@ static void synth_vowel(float *out, size_t n, int sr, double f0,
     }
 }
 
+/* Synthesize a frequency-modulated sine wave from f0_start to f0_end (tone contour test) */
+static void synth_tone_chirp(float *out, size_t n, int sr, double f0_start, double f0_end) {
+    double phase = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        double frac = (double)i / (double)(n - 1);
+        double f = f0_start + (f0_end - f0_start) * frac;
+        phase += 2.0 * M_PI * f / (double)sr;
+        out[i] = (float)(0.8 * sin(phase) + 0.3 * sin(2.0 * phase));
+    }
+}
+
 static void test_fft_and_moments(void) {
-    printf("[TEST] FFT & Spectral Moments...\n");
+    printf("[TEST] FFT & Spectral Moments (CoG, peak, <4k/>4k ratio)...\n");
     const int sr = 16000;
     const size_t n = 2048;
     float *sig = (float *)calloc(n, sizeof(float));
-    /* Pure 4000 Hz tone -> CoG should be ~4000 Hz */
+    /* Pure 4500 Hz tone -> CoG ~4500 Hz, peak ~4500 Hz, energy_ratio_low_high < 0 */
     for (size_t i = 0; i < n; i++) {
-        sig[i] = sinf((float)(2.0 * M_PI * 4000.0 * (double)i / (double)sr));
+        sig[i] = sinf((float)(2.0 * M_PI * 4500.0 * (double)i / (double)sr));
     }
     SpectralMoments m = dsp_spectral_moments(sig, n, sr, 200.0, 7500.0);
-    printf("       4000 Hz tone -> CoG = %.1f Hz, SD = %.1f Hz\n", m.cog, m.std_dev);
-    assert(fabs(m.cog - 4000.0) < 25.0);
+    printf("       4500 Hz tone -> CoG=%.1f Hz, peak=%.1f Hz, E<4k/>4k=%.1f dB\n",
+           m.cog, m.peak_hz, m.energy_ratio_low_high);
+    assert(fabs(m.cog - 4500.0) < 25.0);
+    assert(fabs(m.peak_hz - 4500.0) < 25.0);
+    assert(m.energy_ratio_low_high < -10.0);
     free(sig);
 }
 
 static void test_burg_formants_and_pitch(void) {
-    printf("[TEST] Burg LPC Formants & Pitch Autocorrelation...\n");
+    printf("[TEST] Multi-Order Burg LPC Formants & Pitch Autocorrelation...\n");
     const int sr = 16000;
     const size_t n = 3200; /* 200 ms */
     float *sig = (float *)calloc(n, sizeof(float));
 
-    /* Synthesize Spanish /a/: F0=130 Hz, F1=740 Hz, F2=1400 Hz, F3=2500 Hz */
-    synth_vowel(sig, n, sr, 130.0, 740.0, 1400.0, 2500.0);
+    /* Synthesize Spanish /a/: F0=130 Hz, F1=640 Hz, F2=1350 Hz, F3=2500 Hz */
+    synth_vowel(sig, n, sr, 130.0, 640.0, 1350.0, 2500.0);
 
     PitchResult pr = dsp_extract_pitch_ac(sig, n, sr, 75.0, 400.0);
     printf("       Synth /a/ F0 = %.2f Hz (voiced=%d, strength=%.2f)\n",
@@ -75,35 +88,49 @@ static void test_burg_formants_and_pitch(void) {
     assert(fabs(pr.f0_hz - 130.0) < 3.0);
 
     FormantResult fr = dsp_extract_formants_burg(sig, n, sr, 5000.0, 5);
-    printf("       Synth /a/ Formants (%d): F1=%.1f F2=%.1f F3=%.1f Hz\n",
-           fr.count, fr.freq[0], fr.freq[1], fr.freq[2]);
+    printf("       Synth /a/ Formants (%d, p*=%d): F1=%.1f F2=%.1f F3=%.1f Hz\n",
+           fr.count, fr.selected_lpc_order, fr.freq[0], fr.freq[1], fr.freq[2]);
     assert(fr.count >= 3);
-    assert(fabs(fr.freq[0] - 740.0) < 60.0);
-    assert(fabs(fr.freq[1] - 1400.0) < 80.0);
+    assert(fr.selected_lpc_order == 10 || fr.selected_lpc_order == 12 || fr.selected_lpc_order == 14);
+    assert(fabs(fr.freq[0] - 640.0) < 60.0);
+    assert(fabs(fr.freq[1] - 1350.0) < 80.0);
     assert(fabs(fr.freq[2] - 2500.0) < 120.0);
     free(sig);
 }
 
 static void test_l1_to_l2_calibration_and_judge(void) {
-    printf("[TEST] L1->L2 Speaker Calibration & Acoustic Judge...\n");
+    printf("[TEST] L1->L2 Calibration (LS VTL, Kiel norms, bimodal dur, JSON)...\n");
     SpeakerProfile prof;
     phon_profile_init_default(&prof);
+    assert(phon_profile_max_formant_hz(&prof) == 5000.0);
 
-    /* Simulate a female speaker with ~18% higher formants (shorter VTL) */
+    /* Simulate a female speaker with ~18% higher formants (shorter VTL < 16 cm) */
     const double scale = 1.18;
-    phon_profile_set_l1_vowel(&prof, 0, 286.0 * scale, 2147.0 * scale, 2950.0 * scale);
-    phon_profile_set_l1_vowel(&prof, 2, 738.0 * scale, 1414.0 * scale, 2500.0 * scale);
-    phon_profile_set_l1_vowel(&prof, 4, 315.0 * scale,  812.0 * scale, 2350.0 * scale);
+    phon_profile_set_l1_vowel_ex(&prof, 0, 286.0 * scale, 2147.0 * scale, 2950.0 * scale, 3700.0 * scale);
+    phon_profile_set_l1_vowel_ex(&prof, 2, 638.0 * scale, 1353.0 * scale, 2500.0 * scale, 3500.0 * scale);
+    phon_profile_set_l1_vowel_ex(&prof, 4, 322.0 * scale,  992.0 * scale, 2350.0 * scale, 3400.0 * scale);
 
-    printf("       Calibrated alpha_nearey = %.3f (expected ~1.180), VTL = %.2f cm\n",
-           prof.alpha_nearey, prof.vtl_cm);
+    printf("       Calibrated alpha_nearey = %.3f (expected ~1.180), VTL_LS = %.2f cm, maxF=%.0f\n",
+           prof.alpha_nearey, prof.vtl_cm, phon_profile_max_formant_hz(&prof));
     assert(fabs(prof.alpha_nearey - 1.18) < 0.02);
-    assert(prof.vtl_cm > 12.0 && prof.vtl_cm < 16.5);
+    assert(prof.vtl_cm > 13.0 && prof.vtl_cm < 16.0);
+    assert(phon_profile_max_formant_hz(&prof) == 5500.0);
+
+    /* Test JSON save/load round-trip */
+    const char *tmp_json = "/tmp/pron_test_profile.json";
+    assert(phon_profile_save_json(&prof, tmp_json) == 0);
+    SpeakerProfile loaded;
+    assert(phon_profile_load_json(&loaded, tmp_json) == 0);
+    assert(loaded.calibrated == 1);
+    assert(fabs(loaded.alpha_nearey - prof.alpha_nearey) < 1e-3);
+    assert(fabs(loaded.vtl_cm - prof.vtl_cm) < 0.05);
 
     /* Evaluate German /y:/ produced at speaker's scaled target -> should PASS */
     const L2TargetNorm *de_y = phon_get_target(LANG_GERMAN, 0);
+    assert(strcmp(de_y->ipa, "yː") == 0);
     AcousticAnalysis obs;
     memset(&obs, 0, sizeof(obs));
+    obs.duration_ms = 165.0;
     obs.formants.count = 3;
     obs.formants.freq[0] = de_y->ref_f1 * scale;
     obs.formants.freq[1] = de_y->ref_f2 * scale;
@@ -114,22 +141,71 @@ static void test_l1_to_l2_calibration_and_judge(void) {
            jr.score_0_100, jr.pass, jr.feedback);
     assert(jr.pass == 1 && jr.score_0_100 > 90.0);
 
-    /* Now simulate unrounded error (Spanish /i/ substituted for German /y:/) -> should FAIL */
-    obs.formants.freq[1] = 2147.0 * scale;
+    /* Unrounded error (F3 too high) on /y:/ -> should FAIL and mention labios */
     obs.formants.freq[2] = 2950.0 * scale;
-    JudgeResult jr_bad = phon_judge_production(&prof, de_y, &obs);
-    printf("       German /y:/ off-target -> score=%.1f, pass=%d, msg=\"%s\"\n",
-           jr_bad.score_0_100, jr_bad.pass, jr_bad.feedback);
-    assert(jr_bad.pass == 0 && jr_bad.score_0_100 < jr.score_0_100);
+    JudgeResult jr_f3 = phon_judge_production(&prof, de_y, &obs);
+    printf("       German /y:/ high F3 -> score=%.1f, pass=%d, msg=\"%s\"\n",
+           jr_f3.score_0_100, jr_f3.pass, jr_f3.feedback);
+    assert(jr_f3.pass == 0);
+    assert(strstr(jr_f3.feedback, "labios") != NULL);
+
+    /* Bimodal duration test on German /a:/ (idx 8): exact formants but too short (65 ms) -> FAIL */
+    const L2TargetNorm *de_aa = phon_get_target(LANG_GERMAN, 8);
+    assert(strcmp(de_aa->ipa, "aː") == 0);
+    memset(&obs, 0, sizeof(obs));
+    obs.duration_ms = 65.0;
+    obs.formants.count = 3;
+    obs.formants.freq[0] = de_aa->ref_f1 * scale;
+    obs.formants.freq[1] = de_aa->ref_f2 * scale;
+    obs.formants.freq[2] = de_aa->ref_f3 * scale;
+    JudgeResult jr_short = phon_judge_production(&prof, de_aa, &obs);
+    printf("       German /a:/ too short (65ms) -> score=%.1f, pass=%d, msg=\"%s\"\n",
+           jr_short.score_0_100, jr_short.pass, jr_short.feedback);
+    assert(jr_short.pass == 0);
+    assert(strstr(jr_short.feedback, "Duracion") != NULL);
+
+    /* Verify Kiel Corpus German catalog has all 22 targets (16 monophthongs + 3 diphthongs + 2 fric + 1 stop) */
+    assert(phon_get_target_count(LANG_GERMAN) == 22);
+}
+
+static void test_dynamic_chao_tone_judge(void) {
+    printf("[TEST] Dynamic Chao (1930) Tone Contour Judge...\n");
+    SpeakerProfile prof;
+    phon_profile_init_default(&prof);
+    prof.f0_min_hz = 100.0;
+    prof.f0_max_hz = 200.0; /* 1 octave = 12 st */
+
+    /* Synthesize Mandarin Tone 2 [35]: rising from ~140 Hz (Chao ~2.9) to ~195 Hz (Chao ~4.9) */
+    const int sr = 16000;
+    const size_t n = 4800; /* 300 ms */
+    float *sig = (float *)calloc(n, sizeof(float));
+    synth_tone_chirp(sig, n, sr, 138.0, 195.0);
+
+    AcousticAnalysis a = dsp_analyze_segment(sig, n, sr, 0.0, 0.3, 5000.0);
+    assert(a.pitch_contour.count_voiced >= 7);
+
+    const L2TargetNorm *t2 = phon_get_target(LANG_MANDARIN, 7); /* Tono 2 [35] */
+    const L2TargetNorm *t4 = phon_get_target(LANG_MANDARIN, 9); /* Tono 4 [51] */
+    assert(strcmp(t2->ipa, "35") == 0);
+    assert(strcmp(t4->ipa, "51") == 0);
+
+    JudgeResult jr_ok = phon_judge_production(&prof, t2, &a);
+    JudgeResult jr_wrong = phon_judge_production(&prof, t4, &a);
+    printf("       Rising chirp vs T2 [35] -> score=%.1f, pass=%d, msg=\"%s\"\n",
+           jr_ok.score_0_100, jr_ok.pass, jr_ok.feedback);
+    printf("       Rising chirp vs T4 [51] -> score=%.1f, pass=%d, msg=\"%s\"\n",
+           jr_wrong.score_0_100, jr_wrong.pass, jr_wrong.feedback);
+    assert(jr_ok.has_chao_contour == 1);
+    assert(jr_ok.pass == 1 && jr_ok.score_0_100 > 80.0);
+    assert(jr_wrong.pass == 0 && jr_wrong.score_0_100 < 50.0);
+    free(sig);
 }
 
 static void test_ctc_forced_aligner(void) {
     printf("[TEST] CTC Forced Aligner (C11 Viterbi DP)...\n");
-    /* T=6 frames, V=4 vocab (0=blank, 1='a', 2='b', 3='c'), targets=[1, 2, 3] */
     const int T = 6, V = 4, L = 3;
     float log_probs[6 * 4];
     for (int i = 0; i < T * V; i++) log_probs[i] = -5.0f;
-    /* Strong emissions: frame0=blank, frame1='a', frame2='a', frame3='b', frame4=blank, frame5='c' */
     log_probs[0 * V + 0] = -0.1f;
     log_probs[1 * V + 1] = -0.1f;
     log_probs[2 * V + 1] = -0.1f;
@@ -144,11 +220,6 @@ static void test_ctc_forced_aligner(void) {
 
     CtcSpan spans[8];
     int n_spans = ctc_merge_spans(paths, log_probs, T, V, 0, spans, 8);
-    printf("       Aligned %d spans: tok=%d[%d..%d], tok=%d[%d..%d], tok=%d[%d..%d]\n",
-           n_spans,
-           spans[0].token_id, spans[0].start_frame, spans[0].end_frame,
-           spans[1].token_id, spans[1].start_frame, spans[1].end_frame,
-           spans[2].token_id, spans[2].start_frame, spans[2].end_frame);
     assert(n_spans == 3);
     assert(spans[0].token_id == 1 && spans[0].start_frame == 1 && spans[0].end_frame == 3);
     assert(spans[1].token_id == 2 && spans[1].start_frame == 3 && spans[1].end_frame == 4);
@@ -165,9 +236,9 @@ static void test_align_model(void) {
     assert(proj.sentences[0].word_start == 0 && proj.sentences[0].word_end == 1);
     assert(proj.sentences[1].word_start == 2 && proj.sentences[1].word_end == 3);
 
-    align_merge_ipa_groups(&proj, 0, 0); /* "H" + "o" -> "Ho" */
+    align_merge_ipa_groups(&proj, 0, 0);
     assert(strcmp(proj.words[0].groups[0].graphemes, "Ho") == 0);
-    align_split_ipa_group(&proj, 0, 0, 1); /* back to "H", "o" */
+    align_split_ipa_group(&proj, 0, 0, 1);
     assert(strcmp(proj.words[0].groups[0].graphemes, "H") == 0);
 }
 
@@ -175,6 +246,7 @@ int main(void) {
     test_fft_and_moments();
     test_burg_formants_and_pitch();
     test_l1_to_l2_calibration_and_judge();
+    test_dynamic_chao_tone_judge();
     test_ctc_forced_aligner();
     test_align_model();
     printf("ALL C11 TESTS PASSED!\n");
