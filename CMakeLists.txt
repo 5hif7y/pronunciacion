@@ -5,6 +5,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libnativegui/CMakeLists.txt")
+    message(FATAL_ERROR "Falta third_party/libnativegui. Clonalo con: git clone https://github.com/5hif7y/libnativegui third_party/libnativegui")
+endif()
+
 # Build libnativegui (core + X11/Win32, skip optional TUI/CLI/renderer/examples for fast build)
 set(NATIVEGUI_BUILD_INPUT OFF CACHE BOOL "" FORCE)
 set(NATIVEGUI_BUILD_CLI OFF CACHE BOOL "" FORCE)
@@ -15,11 +19,18 @@ set(NATIVEGUI_FREETYPE ON CACHE BOOL "" FORCE)
 
 add_subdirectory(third_party/libnativegui)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SNDFILE REQUIRED sndfile)
-pkg_check_modules(PORTAUDIO REQUIRED portaudio-2.0)
+if(UNIX)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
+    pkg_check_modules(PORTAUDIO REQUIRED IMPORTED_TARGET portaudio-2.0)
+    set(PRON_AUDIO_LIBS PkgConfig::SNDFILE PkgConfig::PORTAUDIO m)
+else()
+    find_package(SndFile CONFIG REQUIRED)
+    find_package(portaudio CONFIG REQUIRED)
+    set(PRON_AUDIO_LIBS SndFile::sndfile portaudio)
+endif()
 
-# Core phonetics + DSP + ALIGN model static library (pure C11, GUI-independent)
+# Core phonetics + DSP + Klatt synth + ALIGN model static library (pure C11, GUI-independent)
 add_library(pron_core STATIC
     src/dsp.c
     src/phonetics.c
@@ -31,44 +42,37 @@ add_library(pron_core STATIC
 
 target_include_directories(pron_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${SNDFILE_INCLUDE_DIRS}
-    ${PORTAUDIO_INCLUDE_DIRS}
 )
 
 target_link_libraries(pron_core PUBLIC
-    ${SNDFILE_LIBRARIES}
-    ${PORTAUDIO_LIBRARIES}
-    m
+    ${PRON_AUDIO_LIBS}
 )
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(pron_core PRIVATE -Wall -Wextra -Wpedantic -O2)
+    target_compile_options(pron_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Main GUI application (ALIGN port + L1->L2 Acoustic Judge in C11 + libnativegui)
+# Main native GUI application (libnativegui + ALIGN + L1->L2 Judge)
 add_executable(pronunciacion
     src/main.c
-)
-
-target_include_directories(pronunciacion PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libnativegui/include
 )
 
 target_link_libraries(pronunciacion PRIVATE
     pron_core
     nativegui
-    m
 )
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(pronunciacion PRIVATE -Wall -Wextra -O2)
+    target_compile_options(pronunciacion PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Unit tests for DSP, Phonetics L1->L2 math, and CTC forced aligner
+# Unit tests for DSP, Klatt synth, phonetics, CTC aligner, and ALIGN model
 enable_testing()
 add_executable(test_pron_core
     tests/test_dsp_phonetics.c
 )
-target_link_libraries(test_pron_core PRIVATE pron_core m)
+target_link_libraries(test_pron_core PRIVATE pron_core)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_pron_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 add_test(NAME test_pron_core COMMAND test_pron_core)

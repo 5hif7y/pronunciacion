@@ -186,11 +186,13 @@ void align_merge_ipa_groups(AlignProject *proj, int word_idx, int group_idx) {
     AlignWord *w = &proj->words[word_idx];
     if (group_idx < 0 || group_idx >= w->group_count - 1) return;
 
-    char tmp_g[ALIGN_MAX_TEXT], tmp_i[ALIGN_MAX_TEXT];
+    char tmp_g[ALIGN_MAX_TEXT * 2], tmp_i[ALIGN_MAX_TEXT * 2];
     snprintf(tmp_g, sizeof(tmp_g), "%s%s", w->groups[group_idx].graphemes, w->groups[group_idx + 1].graphemes);
     snprintf(tmp_i, sizeof(tmp_i), "%s%s", w->groups[group_idx].ipa, w->groups[group_idx + 1].ipa);
-    memcpy(w->groups[group_idx].graphemes, tmp_g, sizeof(tmp_g));
-    memcpy(w->groups[group_idx].ipa, tmp_i, sizeof(tmp_i));
+    memcpy(w->groups[group_idx].graphemes, tmp_g, ALIGN_MAX_TEXT - 1);
+    w->groups[group_idx].graphemes[ALIGN_MAX_TEXT - 1] = '\0';
+    memcpy(w->groups[group_idx].ipa, tmp_i, ALIGN_MAX_TEXT - 1);
+    w->groups[group_idx].ipa[ALIGN_MAX_TEXT - 1] = '\0';
 
     for (int i = group_idx + 1; i < w->group_count - 1; i++) {
         w->groups[i] = w->groups[i + 1];
