@@ -1,20 +1,41 @@
-# Pronunciación — Juez Acústico-Matemático de Fonética L2
+# Pronunciación — Juez Acústico-Matemático de Fonética L2 (C11)
 
-Herramienta en desarrollo para aprender a pronunciar vocales, consonantes y tonos que no forman parte del inventario fonético nativo (L1) de una persona.
+Herramienta nativa en **C11** (con [`libnativegui`](https://github.com/5hif7y/libnativegui)) para alinear audio/texto/IPA (port de [`TigreGotico/ALIGN`](https://github.com/TigreGotico/ALIGN)) y evaluar matemáticamente la pronunciación de vocales, consonantes y tonos que no forman parte del inventario fonético nativo (L1) de una persona.
 
 ## Concepto central
 
-En lugar de comparar la voz del usuario contra un promedio genérico (que falla por diferencias anatómicas como el largo del tracto vocal, sexo o rango tonal), el sistema funciona en tres etapas:
+1. **Calibración en L1 (Muestras nativas):** El usuario graba o abre muestras de su idioma nativo (vocales `/i, e, a, o, u/`, fricativa `/s/`, rango tonal $F_{0,\min}\text{–}F_{0,\max}$).
+2. **Proyección Matemática (Anatomía $\rightarrow$ Objetivo L2):** A partir de esas muestras se extraen variables fisiológicas y acústicas (longitud efectiva del tracto vocal $\hat{L}$ de Fitch, dispersión formántica $\Delta F$, escalado logarítmico Nearey-2 $\alpha_{\text{usuario}}$, momentos espectrales $M_1\text{–}M_4$) y se proyectan los objetivos L2 al tracto vocal del usuario.
+3. **El Juez Acústico + Interfaz ALIGN:** Interfaz nativa en C11 con forma de onda navegable, minimapa, alineación por palabras/oraciones, mapeo IPA $\leftrightarrow$ grafema, análisis acústico en vivo (Burg LPC, FFT, autocorrelación $F_0$, VOT), gráfico del triángulo vocálico $F_1\text{–}F_2$ y motor de alineamiento forzado CTC porteado a C11.
 
-1. **Calibración en L1 (Muestras nativas):** El usuario graba unas pocas palabras o sonidos de su idioma nativo (por ejemplo, las 5 vocales del español `/i, e, a, o, u/`, la fricativa `/s/`, oclusivas `/p, t, k/` y su rango cómodo de tono $F_0$).
-2. **Proyección Matemática (Anatomía $\rightarrow$ Objetivo L2):** A partir de esas muestras se extraen variables fisiológicas y acústicas del hablante (longitud efectiva del tracto vocal $\hat{L}$, dispersión formántica $\Delta F$, escala de normalización de Nearey/Lobanov, centro de gravedad de `/s/` y rango tonal en semitonos) y se proyectan mediante fórmulas matemáticas para **estimar exactamente cómo deberían sonar los fonemas del idioma objetivo (L2) en la boca de ese usuario específico**.
-3. **El Juez Acústico:** Cuando el usuario intenta pronunciar el fonema L2, el sistema extrae sus parámetros acústicos (formantes $F_1, F_2, F_3$, momentos espectrales $M_1\text{–}M_4$, VOT, ecuaciones de locus, contorno tonal $T$) y evalúa la distancia matemática respecto a la región objetivo predicha, entregando feedback articulatorio accionable (por ejemplo: *"redondeá más los labios para bajar $F_3$"* o *"llevá la lengua más atrás para bajar el centro de gravedad"*).
+## Arquitectura en C11
 
-## Idiomas iniciales de prueba
+- `include/dsp.h`, `src/dsp.c`: DSP puro en C11 (FFT radix-2, momentos espectrales $M_1\text{–}M_4$, LPC de Burg + raíces de polinomios Aberth-Ehrlich para formantes $F_1\text{–}F_5$, pitch $F_0$ por autocorrelación, estimación de VOT).
+- `include/phonetics.h`, `src/phonetics.c`: Escala Bark (Traunmüller 1990), semitonos, valores $T$ de Chao, VTL de Fitch (1997), normalización Nearey-2/Lobanov, normas para **Chino Mandarín** y **Alemán**, distancia de Mahalanobis y feedback articulatorio.
+- `include/ctc_align.h`, `src/ctc_align.c`: Port puro en C11 del Viterbi DP de `ctc-forced-aligner`.
+- `include/align_model.h`, `src/align_model.c`: Modelo de datos de `ALIGN` (palabras, oraciones, grupos IPA $\leftrightarrow$ grafema, import/export JSON).
+- `include/audio_io.h`, `src/audio_io.c`: Carga/exportación de audio (`libsndfile`) y reproducción/grabación de micrófono en tiempo real (`PortAudio`).
+- `src/main.c`: Aplicación gráfica nativa en C11 con `libnativegui` (`nui.h`).
+- `tests/test_dsp_phonetics.c`: Suite de pruebas unitarias C11.
 
-- **Chino Mandarín:** Contraste de sibilantes (`/s/` vs `/ʂ/` retrofleja vs `/ɕ/` alveolo-palatal), aspiración por VOT, vocales `/y/` (*ü*) y `/ɤ/`, y los 4 tonos léxicos.
-- **Alemán:** Vocales anteriores redondeadas (`/yː, ʏ, øː, œ/` — *ü, ö*), contraste tensa/laja (espectro + duración), *ich-Laut* `[ç]` vs *ach-Laut* `[x]` y consonante uvular `[ʁ]`.
+## Compilación (Linux / CMake)
+
+```bash
+# 1. Clonar libnativegui en third_party/ (si aún no está)
+git clone --depth 1 https://github.com/5hif7y/libnativegui third_party/libnativegui
+
+# 2. Configurar, compilar y correr tests
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure -V
+
+# 3. Ejecutar la aplicación gráfica
+./build/pronunciacion [opcional_archivo.wav]
+```
+
+Dependencias del sistema en Linux: `cmake`, compilador C11 (`gcc`/`clang`), `libx11-dev`, `libfreetype-dev`, `libharfbuzz-dev`, `libsndfile1-dev`, `portaudio19-dev`.
 
 ## Documentación
 
-- [Investigación de fonética acústica y modelos matemáticos](docs/investigacion-fonetica-matematica.md): Bibliografía clásica (libros y papers), fórmulas de normalización y predicción L1 $\rightarrow$ L2, métricas para vocales y consonantes, y especificación de los casos de prueba para Mandarín y Alemán.
+- [Investigación de fonética acústica y modelos matemáticos](docs/investigacion-fonetica-matematica.md)
+- [Bibliografía con DOI verificados](docs/bibliografia.md)

@@ -1,0 +1,944 @@
+#include "nui.h"
+#include "align_model.h"
+#include "audio_io.h"
+#include "dsp.h"
+#include "phonetics.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PEAK_BINS 4000
+#define MIN_VIEW_DUR 0.05
+#define ZOOM_FACTOR 0.15
+#define PAN_FACTOR 0.20
+
+/* ALIGN palette (0xAARRGGBB) */
+#define COL_BG_DEEP    0xFF0C0C14u
+#define COL_BG_PANEL   0xFF111118u
+#define COL_BG_ITEM    0xFF16161Fu
+#define COL_BORDER     0xFF1E1E2Eu
+#define COL_BORDER_LT  0xFF2A2A3Au
+#define COL_TEXT       0xFFE0E0E8u
+#define COL_TEXT_DIM   0xFF6B6B80u
+#define COL_TEXT_MUTED 0xFF3A3A50u
+#define COL_ACCENT     0xFFE8A832u
+#define COL_BLUE       0xFF4A9EFFu
+#define COL_GREEN      0xFF34D399u
+#define COL_RED        0xFFF87171u
+#define COL_PURPLE     0xFFA855F7u
+#define COL_ORANGE     0xFFFB923Cu
+
+static const uint32_t WORD_FILLS[6] = {
+    0x38E8A832u, 0x384A9EFFu, 0x3834D399u, 0x38F87171u, 0x38A855F7u, 0x38FBBF24u
+};
+static const uint32_t WORD_BORDERS[6] = {
+    0xFFE8A832u, 0xFF4A9EFFu, 0xFF34D399u, 0xFFF87171u, 0xFFA855F7u, 0xFFFBBF24u
+};
+static const uint32_t SENT_FILLS[4] = {
+    0x22FB923Cu, 0x22A855F7u, 0x224A9EFFu, 0x2234D399u
+};
+static const uint32_t SENT_BORDERS[4] = {
+    0xFFFB923Cu, 0xFFA855F7u, 0xFF4A9EFFu, 0xFF34D399u
+};
+
+typedef struct {
+    NuiWindow *win;
+    NuiUiContext *ui;
+    NuiFont *font_reg;
+    NuiFont *font_small;
+    NuiFont *font_fallback;
+
+    AudioBuffer audio;
+    AudioPlayer *player;
+    float peaks[PEAK_BINS];
+    int has_audio;
+
+    AlignProject proj;
+    NuiGapBuf *trans_buf;
+
+    /* Selection & view */
+    double view_start;
+    double view_end;
+    int has_sel;
+    double sel_start;
+    double sel_end;
+    int dragging_wave;
+    double drag_start_time;
+    int dragging_minimap;
+
+    /* Cached rects for direct mouse/wheel handling on waveform & minimap */
+    NuiUiRect wave_rect;
+    NuiUiRect minimap_rect;
+
+    /* UI tabs & selection */
+    int list_tab;       /* 0 = Words, 1 = Sentences */
+    int right_tab;      /* 0 = Juez L2, 1 = Sentences, 2 = IPA <-> Grapheme, 3 = Shortcuts */
+    int selected_word;  /* -1 = none */
+    int selected_sent;  /* -1 = none */
+    int split_pos;
+
+    /* Phonetics L1 -> L2 Judge state */
+    SpeakerProfile profile;
+    int target_lang;    /* 0 = Mandarin, 1 = German */
+    int target_idx;
+    AcousticAnalysis last_analysis;
+    int has_analysis;
+    double last_anal_s, last_anal_e;
+
+    char status_msg[256];
+} AppState;
+
+static double get_dur(const AppState *app) {
+    return (app->has_audio && app->audio.duration > 0.0) ? app->audio.duration : 1.0;
+}
+
+static void clamp_view(AppState *app) {
+    double dur = get_dur(app);
+    double vd = app->view_end - app->view_start;
+    if (vd < MIN_VIEW_DUR) {
+        double m = 0.5 * (app->view_start + app->view_end);
+        app->view_start = m - 0.5 * MIN_VIEW_DUR;
+        app->view_end = m + 0.5 * MIN_VIEW_DUR;
+        vd = MIN_VIEW_DUR;
+    }
+    if (vd >= dur) {
+        app->view_start = 0.0;
+        app->view_end = dur;
+        return;
+    }
+    if (app->view_start < 0.0) {
+        app->view_end -= app->view_start;
+        app->view_start = 0.0;
+    }
+    if (app->view_end > dur) {
+        app->view_start -= (app->view_end - dur);
+        app->view_end = dur;
+    }
+    if (app->view_start < 0.0) app->view_start = 0.0;
+    if (app->view_end > dur) app->view_end = dur;
+}
+
+static double px_to_time(const AppState *app, int px) {
+    if (app->wave_rect.w <= 0) return 0.0;
+    double r = (double)(px - app->wave_rect.x) / (double)app->wave_rect.w;
+    if (r < 0.0) r = 0.0;
+    if (r > 1.0) r = 1.0;
+    return app->view_start + r * (app->view_end - app->view_start);
+}
+
+static void fmt_time(double t, char *out, size_t cap) {
+    if (t < 0.0) { snprintf(out, cap, "--:--"); return; }
+    int m = (int)(t / 60.0);
+    double s = fmod(t, 60.0);
+    snprintf(out, cap, "%d:%05.2f", m, s);
+}
+
+static void refresh_analysis(AppState *app) {
+    if (!app->has_audio) { app->has_analysis = 0; return; }
+    double s = 0.0, e = 0.0;
+    if (app->has_sel && (app->sel_end - app->sel_start) > 0.01) {
+        s = app->sel_start; e = app->sel_end;
+    } else if (app->selected_word >= 0 && app->selected_word < app->proj.word_count &&
+               app->proj.words[app->selected_word].has_time) {
+        s = app->proj.words[app->selected_word].start_time;
+        e = app->proj.words[app->selected_word].end_time;
+    } else {
+        app->has_analysis = 0;
+        return;
+    }
+
+    if (!app->has_analysis || fabs(s - app->last_anal_s) > 1e-4 || fabs(e - app->last_anal_e) > 1e-4) {
+        double max_f = (app->profile.alpha_nearey > 1.08) ? 5500.0 : 5000.0;
+        app->last_analysis = dsp_analyze_segment(app->audio.samples, app->audio.num_frames,
+                                                 app->audio.sample_rate, s, e, max_f);
+        app->last_anal_s = s;
+        app->last_anal_e = e;
+        app->has_analysis = 1;
+    }
+}
+
+static void on_audio_loaded(AppState *app) {
+    app->has_audio = 1;
+    audio_compute_peaks(&app->audio, app->peaks, PEAK_BINS);
+    app->view_start = 0.0;
+    app->view_end = app->audio.duration;
+    app->has_sel = 0;
+    app->has_analysis = 0;
+    snprintf(app->proj.file_name, sizeof(app->proj.file_name), "%s", app->audio.file_name);
+    app->proj.duration = app->audio.duration;
+    app->proj.sample_rate = app->audio.sample_rate;
+    snprintf(app->status_msg, sizeof(app->status_msg),
+             "Audio: %.120s (%.2fs, %d Hz)", app->audio.file_name,
+             app->audio.duration, app->audio.sample_rate);
+}
+
+static void toggle_play(AppState *app) {
+    if (!app->has_audio || !app->player) return;
+    if (audio_player_is_playing(app->player)) {
+        audio_player_pause(app->player);
+    } else {
+        double s = app->has_sel ? app->sel_start : audio_player_get_pos(app->player);
+        double e = app->has_sel ? app->sel_end : app->audio.duration;
+        if (s >= app->audio.duration - 0.02) s = 0.0;
+        audio_player_play(app->player, &app->audio, s, e);
+    }
+}
+
+static void assign_selection(AppState *app) {
+    if (!app->has_sel) return;
+    if (app->list_tab == 0 && app->selected_word >= 0 && app->selected_word < app->proj.word_count) {
+        AlignWord *w = &app->proj.words[app->selected_word];
+        w->has_time = 1;
+        w->start_time = app->sel_start;
+        w->end_time = app->sel_end;
+        if (app->selected_word + 1 < app->proj.word_count) app->selected_word++;
+        snprintf(app->status_msg, sizeof(app->status_msg), "Tiempo asignado a palabra \"%s\"", w->text);
+    } else if (app->list_tab == 1 && app->selected_sent >= 0 && app->selected_sent < app->proj.sentence_count) {
+        AlignSentence *s = &app->proj.sentences[app->selected_sent];
+        s->has_time = 1;
+        s->start_time = app->sel_start;
+        s->end_time = app->sel_end;
+        if (app->selected_sent + 1 < app->proj.sentence_count) app->selected_sent++;
+        snprintf(app->status_msg, sizeof(app->status_msg), "Tiempo asignado a oracion S%d", s->id);
+    }
+    app->has_sel = 0;
+}
+
+static void zoom_in(AppState *app) {
+    double m = 0.5 * (app->view_start + app->view_end);
+    double nd = (app->view_end - app->view_start) * (1.0 - ZOOM_FACTOR * 2.0);
+    app->view_start = m - 0.5 * nd;
+    app->view_end = m + 0.5 * nd;
+    clamp_view(app);
+}
+
+static void zoom_out(AppState *app) {
+    double m = 0.5 * (app->view_start + app->view_end);
+    double nd = (app->view_end - app->view_start) * (1.0 + ZOOM_FACTOR * 2.0);
+    app->view_start = m - 0.5 * nd;
+    app->view_end = m + 0.5 * nd;
+    clamp_view(app);
+}
+
+static void pan_view(AppState *app, double dir) {
+    double shift = (app->view_end - app->view_start) * PAN_FACTOR * dir;
+    app->view_start += shift;
+    app->view_end += shift;
+    clamp_view(app);
+}
+
+/* Draw waveform canvas using libnativegui nui_gfx_* */
+static void draw_waveform(AppState *app, NuiUiRect r) {
+    app->wave_rect = r;
+    nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
+    nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF12121Cu);
+    nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
+
+    if (!app->has_audio) {
+        nui_ui_draw_text(app->ui, r, "Abri un archivo de audio (WAV/FLAC/OGG) o graba con [Rec 3s]",
+                         app->font_reg, COL_TEXT_DIM, NUI_UI_ALIGN_CENTER);
+        nui_gfx_reset_clip_rect(app->win);
+        return;
+    }
+
+    double dur = get_dur(app);
+    double vd = app->view_end - app->view_start;
+    if (vd <= 1e-6) vd = 1e-6;
+
+    /* Adaptive grid */
+    double step = 0.01;
+    if (vd > 60.0) step = 10.0;
+    else if (vd > 30.0) step = 5.0;
+    else if (vd > 10.0) step = 1.0;
+    else if (vd > 3.0) step = 0.5;
+    else if (vd > 1.0) step = 0.2;
+    else if (vd > 0.3) step = 0.05;
+
+    for (double t = ceil(app->view_start / step) * step; t < app->view_end; t += step) {
+        int x = r.x + (int)round(((t - app->view_start) / vd) * (double)r.w);
+        nui_gfx_draw_line(app->win, x, r.y, x, r.y + r.h, COL_BORDER);
+        char lbl[32];
+        if (vd < 1.0) snprintf(lbl, sizeof(lbl), "%.0fms", t * 1000.0);
+        else fmt_time(t, lbl, sizeof(lbl));
+        nui_gfx_draw_text_utf8(app->win, app->font_small, x + 3, r.y + 3, lbl, COL_TEXT_MUTED);
+    }
+
+    /* Sentence bands (bottom 22 px) */
+    for (int i = 0; i < app->proj.sentence_count; i++) {
+        const AlignSentence *s = &app->proj.sentences[i];
+        if (!s->has_time) continue;
+        int x1 = r.x + (int)round(((s->start_time - app->view_start) / vd) * (double)r.w);
+        int x2 = r.x + (int)round(((s->end_time - app->view_start) / vd) * (double)r.w);
+        if (x2 < r.x || x1 > r.x + r.w) continue;
+        nui_gfx_fill_rect_blend(app->win, x1, r.y + r.h - 22, x2 - x1, 22, SENT_FILLS[i % 4]);
+        nui_gfx_draw_rect(app->win, x1, r.y + r.h - 22, x2 - x1, 22, SENT_BORDERS[i % 4]);
+        if (x2 - x1 > 24) {
+            char sl[16]; snprintf(sl, sizeof(sl), "S%d", i);
+            nui_gfx_draw_text_utf8(app->win, app->font_small, x1 + 3, r.y + r.h - 18, sl, SENT_BORDERS[i % 4]);
+        }
+    }
+
+    /* Word bands */
+    for (int i = 0; i < app->proj.word_count; i++) {
+        const AlignWord *w = &app->proj.words[i];
+        if (!w->has_time) continue;
+        int x1 = r.x + (int)round(((w->start_time - app->view_start) / vd) * (double)r.w);
+        int x2 = r.x + (int)round(((w->end_time - app->view_start) / vd) * (double)r.w);
+        if (x2 < r.x || x1 > r.x + r.w) continue;
+        nui_gfx_fill_rect_blend(app->win, x1, r.y, x2 - x1, r.h - 24, WORD_FILLS[i % 6]);
+        nui_gfx_draw_rect(app->win, x1, r.y, x2 - x1, r.h - 24, WORD_BORDERS[i % 6]);
+        if (x2 - x1 > 20) {
+            nui_gfx_draw_text_utf8(app->win, app->font_small, x1 + 3, r.y + r.h - 40, w->text, WORD_BORDERS[i % 6]);
+        }
+    }
+
+    /* Peaks */
+    int mid_y = r.y + (r.h - 22) / 2;
+    for (int px = 0; px < r.w; px++) {
+        double ts = app->view_start + ((double)px / (double)r.w) * vd;
+        double te = app->view_start + ((double)(px + 1) / (double)r.w) * vd;
+        int bs = (int)floor((ts / dur) * PEAK_BINS);
+        int be = (int)ceil((te / dur) * PEAK_BINS);
+        if (bs < 0) bs = 0;
+        if (be > PEAK_BINS) be = PEAK_BINS;
+        float mx = 0.0f;
+        for (int b = bs; b < be; b++) {
+            if (app->peaks[b] > mx) mx = app->peaks[b];
+        }
+        int half_h = (int)round((double)mx * (double)(r.h - 28) * 0.45);
+        if (half_h < 1) half_h = 1;
+        nui_gfx_fill_rect_blend(app->win, r.x + px, mid_y - half_h, 1, half_h * 2, 0xB8E8A832u);
+    }
+
+    /* Selection overlay */
+    if (app->has_sel) {
+        int x1 = r.x + (int)round(((app->sel_start - app->view_start) / vd) * (double)r.w);
+        int x2 = r.x + (int)round(((app->sel_end - app->view_start) / vd) * (double)r.w);
+        if (x2 < x1) { int tmp = x1; x1 = x2; x2 = tmp; }
+        nui_gfx_fill_rect_blend(app->win, x1, r.y, x2 - x1, r.h, 0x304A9EFFu);
+        nui_gfx_draw_rect(app->win, x1, r.y, x2 - x1, r.h, COL_BLUE);
+    }
+
+    /* Playback cursor */
+    double pos = audio_player_get_pos(app->player);
+    if (pos >= app->view_start && pos <= app->view_end) {
+        int cx = r.x + (int)round(((pos - app->view_start) / vd) * (double)r.w);
+        nui_gfx_draw_line(app->win, cx, r.y, cx, r.y + r.h, 0xFFFFFFFFu);
+    }
+
+    nui_gfx_reset_clip_rect(app->win);
+}
+
+static void draw_minimap(AppState *app, NuiUiRect r) {
+    app->minimap_rect = r;
+    nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
+    nui_gfx_fill_rect(app->win, r.x, r.y, r.w, r.h, 0xFF0A0A12u);
+    nui_gfx_draw_rect(app->win, r.x, r.y, r.w, r.h, COL_BORDER);
+
+    if (app->has_audio) {
+        double dur = get_dur(app);
+        for (int px = 0; px < r.w; px++) {
+            int bin = (int)((double)px / (double)r.w * PEAK_BINS);
+            if (bin >= PEAK_BINS) bin = PEAK_BINS - 1;
+            int hh = (int)round((double)app->peaks[bin] * (double)(r.h - 4) * 0.45);
+            if (hh < 1) hh = 1;
+            nui_gfx_fill_rect_blend(app->win, r.x + px, r.y + r.h / 2 - hh, 1, hh * 2, 0x60E8A832u);
+        }
+        int vx1 = r.x + (int)round((app->view_start / dur) * (double)r.w);
+        int vx2 = r.x + (int)round((app->view_end / dur) * (double)r.w);
+        if (vx2 - vx1 < 4) vx2 = vx1 + 4;
+        nui_gfx_fill_rect_blend(app->win, vx1, r.y, vx2 - vx1, r.h, 0x26E8A832u);
+        nui_gfx_draw_line(app->win, vx1, r.y, vx1, r.y + r.h, COL_ACCENT);
+        nui_gfx_draw_line(app->win, vx2, r.y, vx2, r.y + r.h, COL_ACCENT);
+    }
+    nui_gfx_reset_clip_rect(app->win);
+}
+
+/* Draw F1-F2 Vowel Triangle Plot (classic inverted phonetic axes: F2 right->left, F1 top->bottom) */
+static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *target, const JudgeResult *jr) {
+    nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
+    nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF0A0A12u);
+    nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
+
+    int pad = 28;
+    int px = r.x + pad, py = r.y + 18, pw = r.w - pad - 14, ph = r.h - 36;
+    if (pw < 60 || ph < 60) { nui_gfx_reset_clip_rect(app->win); return; }
+
+    /* Ranges: F2 in [2800..600] (left to right), F1 in [200..950] (top to bottom) */
+    const double f2_max = 2800.0, f2_min = 600.0;
+    const double f1_min = 200.0,  f1_max = 950.0;
+
+    /* Grid & axis labels */
+    nui_gfx_draw_rect(app->win, px, py, pw, ph, COL_BORDER);
+    nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, "F2 (Hz) 2800 -> 600  |  F1 (Hz) 200 -> 950", COL_TEXT_DIM);
+
+    /* Plot L1 anchor vowels polygon (/i/ -> /e/ -> /a/ -> /o/ -> /u/ -> /i/) */
+    static const char *VLAB[5] = {"/i/", "/e/", "/a/", "/o/", "/u/"};
+    int vx[5], vy[5];
+    for (int i = 0; i < 5; i++) {
+        double nx = (f2_max - app->profile.l1_f2[i]) / (f2_max - f2_min);
+        double ny = (app->profile.l1_f1[i] - f1_min) / (f1_max - f1_min);
+        vx[i] = px + (int)round(nx * (double)pw);
+        vy[i] = py + (int)round(ny * (double)ph);
+    }
+    for (int i = 0; i < 5; i++) {
+        int j = (i + 1) % 5;
+        nui_gfx_draw_line_aa(app->win, (float)vx[i], (float)vy[i], (float)vx[j], (float)vy[j], 1.5f, 0x806B6B80u);
+    }
+    for (int i = 0; i < 5; i++) {
+        uint32_t c = app->profile.l1_vowel_set[i] ? COL_GREEN : COL_TEXT_DIM;
+        nui_gfx_fill_circle(app->win, vx[i], vy[i], 4, c);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, vx[i] + 6, vy[i] - 6, VLAB[i], c);
+    }
+
+    /* Plot predicted L2 target if vowel */
+    if (target && target->pclass == PHONEME_VOWEL && jr && jr->pred_f1_hz > 0.0) {
+        double nx = (f2_max - jr->pred_f2_hz) / (f2_max - f2_min);
+        double ny = (jr->pred_f1_hz - f1_min) / (f1_max - f1_min);
+        int tx = px + (int)round(nx * (double)pw);
+        int ty = py + (int)round(ny * (double)ph);
+        nui_gfx_fill_circle(app->win, tx, ty, 14, 0x30E8A832u);
+        nui_gfx_fill_circle(app->win, tx, ty, 5, COL_ACCENT);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, tx + 8, ty - 7, target->ipa, COL_ACCENT);
+    }
+
+    /* Plot observed vowel production */
+    if (app->has_analysis && app->last_analysis.formants.count >= 2) {
+        double of1 = app->last_analysis.formants.freq[0];
+        double of2 = app->last_analysis.formants.freq[1];
+        double nx = (f2_max - of2) / (f2_max - f2_min);
+        double ny = (of1 - f1_min) / (f1_max - f1_min);
+        int ox = px + (int)round(nx * (double)pw);
+        int oy = py + (int)round(ny * (double)ph);
+        nui_gfx_fill_circle(app->win, ox, oy, 6, COL_BLUE);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, ox + 8, oy - 7, "TU VOZ", COL_BLUE);
+    }
+
+    nui_gfx_reset_clip_rect(app->win);
+}
+
+static void handle_direct_events(AppState *app, const NuiEvent *ev) {
+    /* Waveform & minimap pointer interactions */
+    if (ev->type == NUI_EVT_TYPE_MOUSE_BUTTON_DOWN && ev->mouse_button.button == 1) {
+        int mx = ev->mouse_button.x, my = ev->mouse_button.y;
+        if (app->has_audio && nui_ui_rect_contains(app->wave_rect, mx, my)) {
+            app->dragging_wave = 1;
+            app->drag_start_time = px_to_time(app, mx);
+            app->has_sel = 1;
+            app->sel_start = app->drag_start_time;
+            app->sel_end = app->drag_start_time;
+        } else if (app->has_audio && nui_ui_rect_contains(app->minimap_rect, mx, my)) {
+            app->dragging_minimap = 1;
+            double ratio = (double)(mx - app->minimap_rect.x) / (double)app->minimap_rect.w;
+            if (ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+            double center = ratio * get_dur(app);
+            double half = 0.5 * (app->view_end - app->view_start);
+            app->view_start = center - half;
+            app->view_end = center + half;
+            clamp_view(app);
+        }
+    } else if (ev->type == NUI_EVT_TYPE_MOUSE_MOTION) {
+        int mx = ev->mouse_motion.x;
+        if (app->dragging_wave) {
+            double t = px_to_time(app, mx);
+            app->sel_start = fmin(app->drag_start_time, t);
+            app->sel_end = fmax(app->drag_start_time, t);
+        } else if (app->dragging_minimap && app->minimap_rect.w > 0) {
+            double ratio = (double)(mx - app->minimap_rect.x) / (double)app->minimap_rect.w;
+            if (ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+            double center = ratio * get_dur(app);
+            double half = 0.5 * (app->view_end - app->view_start);
+            app->view_start = center - half;
+            app->view_end = center + half;
+            clamp_view(app);
+        }
+    } else if (ev->type == NUI_EVT_TYPE_MOUSE_BUTTON_UP && ev->mouse_button.button == 1) {
+        if (app->dragging_wave) {
+            app->dragging_wave = 0;
+            if (fabs(app->sel_end - app->sel_start) < 0.005) {
+                app->has_sel = 0;
+                audio_player_set_pos(app->player, app->sel_start);
+            } else {
+                app->has_analysis = 0;
+            }
+        }
+        app->dragging_minimap = 0;
+    } else if (ev->type == NUI_EVT_TYPE_MOUSE_WHEEL && app->has_audio) {
+        if (nui_ui_rect_contains(app->wave_rect, ev->wheel.x, ev->wheel.y)) {
+            if (ev->wheel.mod & NUI_EVT_MOD_SHIFT) {
+                pan_view(app, ev->wheel.delta > 0 ? -1.0 : 1.0);
+            } else {
+                double cur = px_to_time(app, ev->wheel.x);
+                double vd = app->view_end - app->view_start;
+                double f = ev->wheel.delta > 0 ? (1.0 - ZOOM_FACTOR) : (1.0 + ZOOM_FACTOR);
+                double nd = vd * f;
+                double dur = get_dur(app);
+                if (nd < MIN_VIEW_DUR) nd = MIN_VIEW_DUR;
+                if (nd > dur) nd = dur;
+                double ratio = (cur - app->view_start) / vd;
+                app->view_start = cur - ratio * nd;
+                app->view_end = app->view_start + nd;
+                clamp_view(app);
+            }
+        }
+    } else if (ev->type == NUI_EVT_TYPE_KEY_DOWN && !nui_ui_text_focused(app->ui)) {
+        int k = ev->key.keycode;
+        if (k == ' ') toggle_play(app);
+        else if (k == NUI_EVT_KEY_ENTER && app->has_sel) assign_selection(app);
+        else if (k == NUI_EVT_KEY_DOWN) {
+            if (app->list_tab == 0 && app->proj.word_count > 0) {
+                app->selected_word = (app->selected_word < 0) ? 0 : (app->selected_word + 1 < app->proj.word_count ? app->selected_word + 1 : app->proj.word_count - 1);
+                app->has_analysis = 0;
+            } else if (app->list_tab == 1 && app->proj.sentence_count > 0) {
+                app->selected_sent = (app->selected_sent < 0) ? 0 : (app->selected_sent + 1 < app->proj.sentence_count ? app->selected_sent + 1 : app->proj.sentence_count - 1);
+            }
+        } else if (k == NUI_EVT_KEY_UP) {
+            if (app->list_tab == 0 && app->proj.word_count > 0) {
+                app->selected_word = (app->selected_word <= 0) ? 0 : app->selected_word - 1;
+                app->has_analysis = 0;
+            } else if (app->list_tab == 1 && app->proj.sentence_count > 0) {
+                app->selected_sent = (app->selected_sent <= 0) ? 0 : app->selected_sent - 1;
+            }
+        } else if (k == 'a' || k == 'A') pan_view(app, -1.0);
+        else if (k == 'd' || k == 'D') pan_view(app, 1.0);
+        else if (k == '+' || k == '=') zoom_in(app);
+        else if (k == '-') zoom_out(app);
+        else if (k == NUI_EVT_KEY_HOME) { app->view_start = 0.0; app->view_end = get_dur(app); }
+    }
+}
+
+static void draw_frame(AppState *app) {
+    NuiUiContext *ui = app->ui;
+    int win_w = 0, win_h = 0;
+    nui_wsi_get_window_size(app->win, &win_w, &win_h);
+
+    refresh_analysis(app);
+    nui_ui_begin(ui);
+
+    /* ── Header bar ── */
+    int hdr_w[7] = { 260, 105, 85, 100, 100, 125, 0 };
+    nui_ui_row(ui, 7, hdr_w, 30);
+    nui_ui_label_ex(ui, "ALIGN · Pronunciacion C11", app->font_reg, COL_ACCENT, NUI_UI_ALIGN_LEFT);
+
+    if (nui_ui_button_ex(ui, "Abrir Audio", NUI_UI_BUTTON_PRIMARY, NULL)) {
+        char *path = nui_wsi_show_open_file_dialog(app->win, "Abrir audio", "Audio (*.wav;*.flac;*.ogg)\0*.wav;*.flac;*.ogg\0All (*.*)\0*.*\0");
+        if (path) {
+            if (audio_load_file(path, &app->audio) == 0) on_audio_loaded(app);
+            else snprintf(app->status_msg, sizeof(app->status_msg), "Error al cargar: %s", path);
+            nui_wsi_free(path);
+        }
+    }
+    if (nui_ui_button_ex(ui, "Rec 3s", NUI_UI_BUTTON_DANGER, NULL)) {
+        if (audio_record_mic(16000, 3.0, &app->audio) == 0) {
+            on_audio_loaded(app);
+            snprintf(app->status_msg, sizeof(app->status_msg), "Grabacion de 3.0s completada (16 kHz)");
+        } else {
+            snprintf(app->status_msg, sizeof(app->status_msg), "Error: no se pudo abrir el microfono");
+        }
+    }
+    if (nui_ui_button(ui, "Import JSON")) {
+        char *path = nui_wsi_show_open_file_dialog(app->win, "Importar JSON", "JSON (*.json)\0*.json\0");
+        if (path) {
+            if (align_import_json(&app->proj, path) == 0) {
+                nui_gapbuf_set_text(app->trans_buf, app->proj.transcription, strlen(app->proj.transcription));
+                snprintf(app->status_msg, sizeof(app->status_msg), "JSON importado: %s", path);
+            }
+            nui_wsi_free(path);
+        }
+    }
+    if (nui_ui_button(ui, "Export JSON")) {
+        char *path = nui_wsi_show_save_file_dialog_ex(app->win, "Exportar JSON", "JSON (*.json)\0*.json\0", "json");
+        if (path) {
+            if (align_export_json(&app->proj, path) == 0)
+                snprintf(app->status_msg, sizeof(app->status_msg), "JSON guardado: %s", path);
+            nui_wsi_free(path);
+        }
+    }
+    if (nui_ui_button(ui, "Export WAVs")) {
+        int exported = 0;
+        for (int i = 0; i < app->proj.word_count; i++) {
+            const AlignWord *w = &app->proj.words[i];
+            if (w->has_time && app->has_audio) {
+                char out_name[128];
+                snprintf(out_name, sizeof(out_name), "word_%d_%s.wav", w->id, w->text);
+                if (audio_export_wav_segment(&app->audio, w->start_time, w->end_time, out_name) == 0)
+                    exported++;
+            }
+        }
+        snprintf(app->status_msg, sizeof(app->status_msg), "Exportados %d segmentos WAV en el directorio actual", exported);
+    }
+    nui_ui_label_ex(ui, app->status_msg, app->font_small, COL_TEXT_DIM, NUI_UI_ALIGN_RIGHT);
+
+    /* ── Waveform & Minimap Panel ── */
+    nui_ui_row(ui, 1, (const int[]){0}, 125);
+    NuiUiRect wr = nui_ui_next_rect(ui);
+    draw_waveform(app, wr);
+
+    nui_ui_row(ui, 1, (const int[]){0}, 22);
+    NuiUiRect mr = nui_ui_next_rect(ui);
+    draw_minimap(app, mr);
+
+    /* Waveform controls */
+    int ctrl_w[9] = { 82, 74, 115, 65, 36, 36, 36, 36, 0 };
+    nui_ui_row(ui, 9, ctrl_w, 26);
+    if (nui_ui_button_ex(ui, audio_player_is_playing(app->player) ? "Pausa" : "Play", NUI_UI_BUTTON_PRIMARY, NULL)) {
+        toggle_play(app);
+    }
+    if (nui_ui_button(ui, "Play Sel")) {
+        if (app->has_audio && app->has_sel)
+            audio_player_play(app->player, &app->audio, app->sel_start, app->sel_end);
+    }
+    if (nui_ui_button(ui, "Asignar [Ent]")) assign_selection(app);
+    if (nui_ui_button(ui, "Fit")) { app->view_start = 0.0; app->view_end = get_dur(app); }
+    if (nui_ui_button(ui, "<")) pan_view(app, -1.0);
+    if (nui_ui_button(ui, ">")) pan_view(app, 1.0);
+    if (nui_ui_button(ui, "+")) zoom_in(app);
+    if (nui_ui_button(ui, "-")) zoom_out(app);
+
+    char info[128];
+    if (app->has_sel) {
+        char s1[24], s2[24];
+        fmt_time(app->sel_start, s1, sizeof(s1));
+        fmt_time(app->sel_end, s2, sizeof(s2));
+        snprintf(info, sizeof(info), "Sel: %s -> %s (%.0f ms)", s1, s2, (app->sel_end - app->sel_start) * 1000.0);
+        nui_ui_label_ex(ui, info, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
+    } else if (app->has_audio) {
+        char p1[24], p2[24];
+        fmt_time(audio_player_get_pos(app->player), p1, sizeof(p1));
+        fmt_time(app->audio.duration, p2, sizeof(p2));
+        snprintf(info, sizeof(info), "%s / %s · %d Hz · Zoom %.1fx",
+                 p1, p2, app->audio.sample_rate, get_dur(app) / (app->view_end - app->view_start));
+        nui_ui_label_ex(ui, info, app->font_small, COL_TEXT_DIM, NUI_UI_ALIGN_LEFT);
+    } else {
+        nui_ui_label_dim(ui, "Scroll: zoom · Shift+Scroll: pan · Drag: seleccionar");
+    }
+
+    /* ── Transcription input ── */
+    nui_ui_row(ui, 1, (const int[]){0}, 56);
+    if (nui_ui_text_area(ui, "trans_area", app->trans_buf) & NUI_UI_TEXT_CHANGED) {
+        char *txt = nui_gapbuf_get_text(app->trans_buf);
+        if (txt) {
+            align_sync_words(&app->proj, txt);
+            nui_wsi_free(txt);
+            if (app->selected_word >= app->proj.word_count)
+                app->selected_word = app->proj.word_count - 1;
+        }
+    }
+
+    /* ── Bottom Work Area: Splitter (Left List | Right Editor & Judge) ── */
+    NuiUiRect rem = nui_ui_content_rect(ui);
+    int used_y = 266;
+    NuiUiRect work_r = { rem.x, rem.y + used_y, rem.w, win_h - (rem.y + used_y) - 10 };
+    if (work_r.h < 220) work_r.h = 220;
+
+    NuiUiRect left_r, right_r;
+    nui_ui_splitter(ui, "main_split", work_r, NUI_UI_SPLIT_LEFT_RIGHT, &app->split_pos, 260, 420, &left_r, &right_r);
+
+    /* ── Left Panel: Words / Sentences ── */
+    nui_ui_begin_panel(ui, left_r, COL_BG_PANEL);
+    const char *ltabs[2] = { "Words", "Sentences" };
+    nui_ui_tabs(ui, ltabs, 2, &app->list_tab);
+
+    NuiUiRect lcont = nui_ui_content_rect(ui);
+    NuiUiRect scroll_r = { lcont.x, lcont.y + 34, lcont.w, lcont.h - 38 };
+    nui_ui_begin_scroll(ui, "left_scroll", scroll_r);
+    if (app->list_tab == 0) {
+        for (int i = 0; i < app->proj.word_count; i++) {
+            AlignWord *w = &app->proj.words[i];
+            nui_ui_push_id_int(ui, i);
+            int rw[4] = { 0, 72, 26, 26 };
+            nui_ui_row(ui, 4, rw, 26);
+            char lbl[128];
+            if (w->has_time) snprintf(lbl, sizeof(lbl), "%d %s [%.2f-%.2f]", i, w->text, w->start_time, w->end_time);
+            else snprintf(lbl, sizeof(lbl), "%d %s", i, w->text);
+            if (nui_ui_selectable(ui, lbl, i == app->selected_word)) {
+                app->selected_word = i;
+                app->has_analysis = 0;
+            }
+            nui_ui_text_input(ui, "ipa_in", w->ipa, ALIGN_MAX_TEXT, "/ipa/");
+            if (w->has_time && nui_ui_button_ex(ui, ">", NUI_UI_BUTTON_FLAT, NULL)) {
+                audio_player_play(app->player, &app->audio, w->start_time, w->end_time);
+            } else if (!w->has_time) {
+                nui_ui_label_dim(ui, "-");
+            }
+            if (w->has_time && nui_ui_button_ex(ui, "x", NUI_UI_BUTTON_DANGER, NULL)) {
+                w->has_time = 0;
+            } else if (!w->has_time) {
+                nui_ui_label_dim(ui, "");
+            }
+            nui_ui_pop_id(ui);
+        }
+    } else {
+        for (int i = 0; i < app->proj.sentence_count; i++) {
+            AlignSentence *s = &app->proj.sentences[i];
+            nui_ui_push_id_int(ui, 1000 + i);
+            int rw[3] = { 0, 28, 28 };
+            nui_ui_row(ui, 3, rw, 28);
+            char lbl[160];
+            snprintf(lbl, sizeof(lbl), "S%d: %.40s", i, s->text);
+            if (nui_ui_selectable(ui, lbl, i == app->selected_sent)) app->selected_sent = i;
+            if (s->has_time && nui_ui_button_ex(ui, ">", NUI_UI_BUTTON_FLAT, NULL))
+                audio_player_play(app->player, &app->audio, s->start_time, s->end_time);
+            else if (!s->has_time) nui_ui_label_dim(ui, "-");
+            if (s->has_time && nui_ui_button_ex(ui, "x", NUI_UI_BUTTON_DANGER, NULL))
+                s->has_time = 0;
+            else if (!s->has_time) nui_ui_label_dim(ui, "");
+            nui_ui_pop_id(ui);
+        }
+    }
+    nui_ui_end_scroll(ui);
+    nui_ui_end_panel(ui);
+
+    /* ── Right Panel: Juez L2 | Sentences | IPA <-> Grapheme | Shortcuts ── */
+    nui_ui_begin_panel(ui, right_r, COL_BG_PANEL);
+    const char *rtabs[4] = { "Juez Fonetico L2", "Sentences", "IPA <-> Grapheme", "Shortcuts" };
+    nui_ui_tabs(ui, rtabs, 4, &app->right_tab);
+    nui_ui_space(ui, 4);
+
+    if (app->right_tab == 0) {
+        /* 1. L1 Calibration bar */
+        char prof_lbl[160];
+        snprintf(prof_lbl, sizeof(prof_lbl),
+                 "Perfil L1 (%s): VTL=%.1f cm | alpha=%.3f | dF=%.0f Hz | /s/ CoG=%.0f Hz | F0=[%.0f..%.0f]",
+                 app->profile.calibrated ? "Calibrado" : "Ref. Bradlow 1995",
+                 app->profile.vtl_cm, app->profile.alpha_nearey, app->profile.formant_disp_hz,
+                 app->profile.s_cog_hz, app->profile.f0_min_hz, app->profile.f0_max_hz);
+        nui_ui_label_ex(ui, prof_lbl, app->font_small, COL_GREEN, NUI_UI_ALIGN_LEFT);
+
+        int cal_w[9] = { 52, 52, 52, 52, 52, 56, 62, 62, 0 };
+        nui_ui_row(ui, 9, cal_w, 24);
+        static const char *cal_btns[5] = { "L1 /i/", "L1 /e/", "L1 /a/", "L1 /o/", "L1 /u/" };
+        for (int v = 0; v < 5; v++) {
+            if (nui_ui_button(ui, cal_btns[v]) && app->has_analysis && app->last_analysis.formants.count >= 2) {
+                phon_profile_set_l1_vowel(&app->profile, v,
+                                          app->last_analysis.formants.freq[0],
+                                          app->last_analysis.formants.freq[1],
+                                          app->last_analysis.formants.freq[2]);
+                snprintf(app->status_msg, sizeof(app->status_msg), "Calibrada %s (F1=%.0f F2=%.0f)",
+                         cal_btns[v], app->last_analysis.formants.freq[0], app->last_analysis.formants.freq[1]);
+            }
+        }
+        if (nui_ui_button(ui, "L1 /s/") && app->has_analysis) {
+            app->profile.s_cog_hz = app->last_analysis.moments.cog;
+            phon_profile_recompute(&app->profile);
+        }
+        if (nui_ui_button(ui, "F0 min") && app->has_analysis && app->last_analysis.pitch.voiced) {
+            app->profile.f0_min_hz = app->last_analysis.pitch.f0_hz;
+        }
+        if (nui_ui_button(ui, "F0 max") && app->has_analysis && app->last_analysis.pitch.voiced) {
+            app->profile.f0_max_hz = app->last_analysis.pitch.f0_hz;
+        }
+        if (nui_ui_button(ui, "Reset")) phon_profile_init_default(&app->profile);
+
+        nui_ui_separator(ui);
+
+        /* 2. Target L2 selection */
+        const char *langs[2] = { "Chino Mandarin", "Aleman" };
+        int lang_w[2] = { 160, 0 };
+        nui_ui_row(ui, 2, lang_w, 26);
+        if (nui_ui_select(ui, "lang_sel", langs, 2, &app->target_lang)) {
+            app->target_idx = 0;
+        }
+        int n_targets = phon_get_target_count((TargetLanguage)app->target_lang);
+        const char *t_labels[16];
+        for (int i = 0; i < n_targets && i < 16; i++) {
+            t_labels[i] = phon_get_target((TargetLanguage)app->target_lang, i)->label;
+        }
+        nui_ui_select(ui, "target_sel", t_labels, n_targets, &app->target_idx);
+
+        const L2TargetNorm *target = phon_get_target((TargetLanguage)app->target_lang, app->target_idx);
+        JudgeResult jr = {0};
+        if (app->has_analysis && target) {
+            jr = phon_judge_production(&app->profile, target, &app->last_analysis);
+        }
+
+        /* 3. Live Acoustic Readout + Verdict */
+        if (app->has_analysis) {
+            const AcousticAnalysis *a = &app->last_analysis;
+            char meas[256];
+            snprintf(meas, sizeof(meas),
+                     "Medido: F1=%.0f F2=%.0f F3=%.0f Hz | CoG=%.0f Hz | F0=%.1f Hz | VOT=%.1f ms",
+                     a->formants.freq[0], a->formants.freq[1], a->formants.freq[2],
+                     a->moments.cog, a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->vot_ms);
+            nui_ui_label_ex(ui, meas, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
+
+            int vw[3] = { 90, 120, 0 };
+            nui_ui_row(ui, 3, vw, 24);
+            nui_ui_badge(ui, jr.pass ? "APROBADO" : "AJUSTAR", jr.pass ? COL_GREEN : COL_RED);
+            nui_ui_progress(ui, (float)(jr.score_0_100 / 100.0), jr.pass ? COL_GREEN : COL_ACCENT);
+            nui_ui_label_ex(ui, jr.feedback, app->font_small, COL_TEXT, NUI_UI_ALIGN_LEFT);
+        } else {
+            nui_ui_label_dim(ui, "Selecciona una region en la forma de onda para analizar formantes, CoG, F0 y VOT.");
+        }
+
+        /* 4. F1-F2 Vowel Triangle Plot */
+        nui_ui_row(ui, 1, (const int[]){0}, 180);
+        NuiUiRect plot_r = nui_ui_next_rect(ui);
+        draw_vowel_plot(app, plot_r, target, &jr);
+    } else if (app->right_tab == 1) {
+        nui_ui_label_dim(ui, "Click en un separador para dividir o unir oraciones:");
+        if (nui_ui_button(ui, "Re-detectar por puntuacion")) align_redetect_breaks(&app->proj);
+        nui_ui_space(ui, 6);
+        for (int i = 0; i < app->proj.sentence_count; i++) {
+            const AlignSentence *s = &app->proj.sentences[i];
+            char line[256];
+            snprintf(line, sizeof(line), "S%d [%d..%d]: %s", s->id, s->word_start, s->word_end, s->text);
+            nui_ui_label_ex(ui, line, app->font_small, SENT_BORDERS[i % 4], NUI_UI_ALIGN_LEFT);
+        }
+        nui_ui_space(ui, 6);
+        int per_row = 6;
+        for (int i = 1; i < app->proj.word_count; i += per_row) {
+            int cnt = (app->proj.word_count - i) < per_row ? (app->proj.word_count - i) : per_row;
+            int w_arr[6] = {0,0,0,0,0,0};
+            nui_ui_row(ui, cnt, w_arr, 24);
+            for (int k = 0; k < cnt; k++) {
+                int wi = i + k;
+                nui_ui_push_id_int(ui, 5000 + wi);
+                char bl[64];
+                snprintf(bl, sizeof(bl), "%s %s", app->proj.sentence_breaks[wi] ? "[|]" : " . ", app->proj.words[wi].text);
+                if (nui_ui_button_ex(ui, bl, app->proj.sentence_breaks[wi] ? NUI_UI_BUTTON_DANGER : NUI_UI_BUTTON_NORMAL, NULL)) {
+                    align_toggle_break(&app->proj, wi);
+                }
+                nui_ui_pop_id(ui);
+            }
+        }
+    } else if (app->right_tab == 2) {
+        if (app->selected_word < 0 || app->selected_word >= app->proj.word_count) {
+            nui_ui_label_dim(ui, "Selecciona una palabra en la lista izquierda para editar IPA <-> Grafema.");
+        } else {
+            AlignWord *w = &app->proj.words[app->selected_word];
+            char hdr[128];
+            snprintf(hdr, sizeof(hdr), "Palabra: %s   /%s/", w->text, w->ipa);
+            nui_ui_label_ex(ui, hdr, app->font_reg, COL_ACCENT, NUI_UI_ALIGN_LEFT);
+            nui_ui_space(ui, 4);
+            for (int g = 0; g < w->group_count; g++) {
+                nui_ui_push_id_int(ui, 9000 + g);
+                int gw[4] = { 90, 110, 70, 70 };
+                nui_ui_row(ui, 4, gw, 26);
+                nui_ui_label(ui, w->groups[g].graphemes);
+                nui_ui_text_input(ui, "g_ipa", w->groups[g].ipa, ALIGN_MAX_TEXT, "IPA");
+                if (g + 1 < w->group_count && nui_ui_button(ui, "Unir ->")) {
+                    align_merge_ipa_groups(&app->proj, app->selected_word, g);
+                    nui_ui_pop_id(ui);
+                    break;
+                } else if (g + 1 >= w->group_count) {
+                    nui_ui_label_dim(ui, "");
+                }
+                if (strlen(w->groups[g].graphemes) > 1 && nui_ui_button(ui, "Dividir")) {
+                    align_split_ipa_group(&app->proj, app->selected_word, g, 1);
+                    nui_ui_pop_id(ui);
+                    break;
+                } else {
+                    nui_ui_label_dim(ui, "");
+                }
+                nui_ui_pop_id(ui);
+            }
+        }
+    } else {
+        nui_ui_label(ui, "Atajos de teclado (ALIGN C11):");
+        nui_ui_label_dim(ui, "Space         - Play / Pausa");
+        nui_ui_label_dim(ui, "Enter         - Asignar seleccion a la palabra/oracion activa");
+        nui_ui_label_dim(ui, "Arriba/Abajo  - Navegar lista de palabras u oraciones");
+        nui_ui_label_dim(ui, "Scroll        - Zoom sobre la forma de onda");
+        nui_ui_label_dim(ui, "Shift+Scroll  - Desplazar (pan) forma de onda");
+        nui_ui_label_dim(ui, "A / D         - Pan izquierda / derecha");
+        nui_ui_label_dim(ui, "+ / - / Home  - Zoom in / Zoom out / Ajustar todo");
+    }
+
+    nui_ui_end_panel(ui);
+}
+
+int main(int argc, char **argv) {
+    nui_wsi_enable_high_dpi();
+    NuiWindow *win = nui_wsi_create_window("Pronunciacion — ALIGN + Juez Fonetico L1->L2 (C11)", 1280, 820);
+    if (!win) {
+        fprintf(stderr, "Error: no se pudo crear la ventana X11/Win32.\n");
+        return 1;
+    }
+    nui_wsi_set_min_window_size(win, 920, 620);
+    nui_evt_set_wheel_mode(win, NUI_EVT_WHEEL_EVENTS);
+    nui_wsi_set_timer(win, 1, 33);
+
+    char *font_path = nui_gfx_find_system_font(NUI_GFX_FONT_MONO);
+    if (!font_path) font_path = nui_gfx_find_system_font(NUI_GFX_FONT_UI);
+    NuiFont *f_reg = font_path ? nui_gfx_load_font(font_path, 15.0f) : NULL;
+    NuiFont *f_sml = font_path ? nui_gfx_load_font(font_path, 12.0f) : NULL;
+    NuiFont *f_fb = nui_gfx_load_fallback_font(15.0f);
+    if (f_reg && f_fb) nui_gfx_set_font_fallback(f_reg, f_fb);
+    if (font_path) nui_wsi_free(font_path);
+
+    NuiUiContext *ui = nui_ui_create(win, f_reg, f_sml);
+    NuiUiTheme th = nui_ui_default_theme();
+    th.bg = COL_BG_DEEP;
+    th.panel = COL_BG_PANEL;
+    th.panel_alt = COL_BG_ITEM;
+    th.border = COL_BORDER;
+    th.text = COL_TEXT;
+    th.text_dim = COL_TEXT_DIM;
+    th.accent = COL_ACCENT;
+    th.accent_text = COL_BG_DEEP;
+    th.success = COL_GREEN;
+    th.danger = COL_RED;
+    nui_ui_set_theme(ui, &th);
+
+    AppState app;
+    memset(&app, 0, sizeof(app));
+    app.win = win;
+    app.ui = ui;
+    app.font_reg = f_reg;
+    app.font_small = f_sml;
+    app.font_fallback = f_fb;
+    app.player = audio_player_create();
+    app.selected_word = -1;
+    app.selected_sent = -1;
+    app.split_pos = 340;
+    app.view_start = 0.0;
+    app.view_end = 1.0;
+
+    align_project_init(&app.proj);
+    phon_profile_init_default(&app.profile);
+
+    app.trans_buf = nui_gapbuf_create(1024);
+    const char *sample = "papa pepe pipi popo pupu. nǚ hē shī xī. müde schön ich ach.";
+    nui_gapbuf_set_text(app.trans_buf, sample, strlen(sample));
+    align_sync_words(&app.proj, sample);
+    snprintf(app.status_msg, sizeof(app.status_msg), "Listo · C11 + libnativegui");
+
+    if (argc > 1 && audio_load_file(argv[1], &app.audio) == 0) {
+        on_audio_loaded(&app);
+    }
+
+    nui_wsi_show_window(win, 1);
+
+    NuiEvent ev;
+    while (nui_evt_wait(&ev)) {
+        if (ev.type == NUI_EVT_TYPE_QUIT) break;
+        nui_ui_handle_event(ui, &ev);
+        handle_direct_events(&app, &ev);
+
+        if (ev.type == NUI_EVT_TYPE_TIMER && !audio_player_is_playing(app.player) && !nui_ui_text_focused(ui)) {
+            continue;
+        }
+
+        int passes = 0;
+        do {
+            draw_frame(&app);
+            passes++;
+        } while (nui_ui_end(ui) && passes < 3);
+        nui_wsi_present(win);
+    }
+
+    nui_gapbuf_destroy(app.trans_buf);
+    audio_player_destroy(app.player);
+    audio_free(&app.audio);
+    nui_ui_destroy(ui);
+    if (f_reg) nui_gfx_free_font(f_reg);
+    if (f_sml) nui_gfx_free_font(f_sml);
+    if (f_fb) nui_gfx_free_font(f_fb);
+    nui_wsi_destroy_window(win);
+    return 0;
+}

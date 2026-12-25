@@ -19,3 +19,16 @@ data/raw/
 .DS_Store
 .vscode/
 .idea/
+
+# Cloned reference repos & third-party
+refs/
+third_party/
+
+# C/C++ build artifacts
+build/
+*.o
+*.a
+*.so
+*.out
+pronunciacion
+
