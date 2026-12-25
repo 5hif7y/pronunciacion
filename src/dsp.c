@@ -9,6 +9,7 @@
 #endif
 
 static size_t next_pow2(size_t n) {
+    if (n > ((size_t)1 << (sizeof(size_t) * 8 - 1))) return n;
     size_t p = 1;
     while (p < n) p <<= 1;
     return p;
@@ -581,21 +582,23 @@ static double *resample_for_formants(const float *in, size_t in_n, int in_sr,
     double *out = (double *)calloc(out_n, sizeof(double));
     if (!out) return NULL;
 
-    double cutoff = 0.48 / ratio;
-    int half_win = (int)ceil(8.0 * ratio);
-    if (half_win > 64) half_win = 64;
+    double cutoff = 0.45 / ratio;
+    int half_win = (int)ceil(12.0 * ratio);
+    if (half_win > 96) half_win = 96;
 
     for (size_t i = 0; i < out_n; i++) {
         double center = (double)i * ratio;
-        int c_int = (int)floor(center);
+        long c_int = (long)floor(center);
         double acc = 0.0, wsum = 0.0;
         for (int k = -half_win; k <= half_win; k++) {
-            int idx = c_int + k;
+            long idx = c_int + (long)k;
             if (idx < 0 || (size_t)idx >= in_n) continue;
             double d = (double)idx - center;
             double sinc = (fabs(d) < 1e-9) ? 1.0 : sin(2.0 * M_PI * cutoff * d) / (2.0 * M_PI * cutoff * d);
-            double hann = 0.5 * (1.0 + cos(M_PI * d / (double)(half_win + 1)));
-            double w = sinc * hann;
+            double u = d / (double)(half_win + 1);
+            /* Blackman window: > -50 dB stopband attenuation (eliminates Nyquist aliasing) */
+            double blk = 0.42 + 0.50 * cos(M_PI * u) + 0.08 * cos(2.0 * M_PI * u);
+            double w = sinc * blk;
             acc += (double)in[idx] * w;
             wsum += w;
         }
@@ -640,15 +643,19 @@ static FormantResult extract_formants_frame(const double *buf, size_t win_n, int
     double cand_bw[24];
     int cand_n = 0;
 
+    double nyq_lim = 0.48 * (double)target_sr;
+    if (max_formant_hz > nyq_lim) max_formant_hz = nyq_lim;
+
     for (int i = 0; i < order; i++) {
-        if (roots[i].im <= 1e-6) continue;
+        if (!isfinite(roots[i].re) || !isfinite(roots[i].im) || roots[i].im <= 1e-6) continue;
         double r = c_abs(roots[i]);
-        if (r <= 1e-6) continue;
+        if (!isfinite(r) || r <= 1e-6) continue;
         if (r > 1.0) r = 1.0 / r;
         double ang = atan2(roots[i].im, roots[i].re);
         double freq = ang * (double)target_sr / (2.0 * M_PI);
         double bw = -(double)target_sr / M_PI * log(r);
 
+        if (!isfinite(freq) || !isfinite(bw)) continue;
         /* Physical floor F1 >= 150 Hz (closed-tract wall resonance F1c ~180 Hz, Stevens 1998 Ec. 3.46) */
         if (freq < 150.0 || freq >= (max_formant_hz - 50.0)) continue;
         /* Frequency-dependent physiological bandwidth bounds (Stevens 1998 Table 3.1 & Ec. 3.43; Fant 1960) */
@@ -909,10 +916,10 @@ static int extract_pitch_candidates_boersma(const float *samples, size_t n, int 
 
     for (size_t lag = min_lag - 1; lag <= max_lag + 1; lag++) {
         double ra = fft[lag].re / r0;
-        double rw = hann_window_ac((double)lag / (double)n);
-        double val = ra / rw; /* Eq. 9: unbiased autocorrelation */
-        if (val > 1.0) val = 1.0 / val;
-        rx[lag] = val;
+        double rw = hann_window_ac((double)lag / (double)(n > 1 ? n - 1 : 1));
+        /* Do NOT clamp rx[lag] before local-maximum detection (clamping creates flat plateaus
+         * that suppress the true F0 peak!). Clamp peak_val to 1.0 after peak picking. */
+        rx[lag] = ra / rw; /* Eq. 9: unbiased autocorrelation */
     }
 
     /* Collect top-3 local peaks ranked by Boersma Eq. 24 (r_x - OctaveCost * log2(min_f0 * tau)) */
@@ -986,7 +993,10 @@ PitchResult dsp_extract_pitch_ac(const float *samples, size_t n, int sample_rate
     }
     if (best > 0 && cands[best].f0_hz > 0.0) {
         res.f0_hz = cands[best].f0_hz;
-        res.voicing_strength = cands[best].strength;
+        double vs = cands[best].strength;
+        if (vs < 0.0) vs = 0.0;
+        if (vs > 1.0) vs = 1.0;
+        res.voicing_strength = vs;
         res.voiced = 1;
     }
     return res;
@@ -1024,9 +1034,14 @@ PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sampl
                                                      min_f0, max_f0, global_peak, cands[i]);
     }
 
-    /* Viterbi DP (Boersma 1993, Eqs. 26-27) */
-    const double vuv_cost = 0.18;
-    const double oct_jump_cost = 0.25;
+    /* Viterbi DP (Boersma 1993, Eqs. 26-27) with time-step scaling (0.01 / dt) */
+    double dur_sec = (double)n / (double)sample_rate;
+    double dt_step = (0.80 * dur_sec) / (double)(PRON_CONTOUR_POINTS - 1);
+    double dt_scale = (dt_step > 1e-4) ? (0.01 / dt_step) : 1.0;
+    if (dt_scale < 0.25) dt_scale = 0.25;
+    if (dt_scale > 3.0)  dt_scale = 3.0;
+    const double vuv_cost = 0.18 * dt_scale;
+    const double oct_jump_cost = 0.25 * dt_scale;
     double dp[PRON_CONTOUR_POINTS][4];
     int back[PRON_CONTOUR_POINTS][4];
 
@@ -1043,9 +1058,9 @@ PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sampl
             for (int p = 0; p < ncands[t - 1]; p++) {
                 double f_prev = cands[t - 1][p].f0_hz;
                 double tcost = 0.0;
-                if (f_prev == 0.0 && f_cur == 0.0) {
+                if (f_prev <= 0.0 && f_cur <= 0.0) {
                     tcost = 0.0;
-                } else if (f_prev == 0.0 || f_cur == 0.0) {
+                } else if (f_prev <= 0.0 || f_cur <= 0.0) {
                     tcost = vuv_cost;
                 } else {
                     tcost = oct_jump_cost * fabs(log2(f_prev / f_cur));
@@ -1087,13 +1102,12 @@ PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sampl
     return pc;
 }
 
-/* Estimate Voice Onset Time (ms) per Lisker & Abramson (1964) & Stevens (1998 Cap. 8):
- * - Release (t=0) detected via abrupt high-frequency/diff energy jump (>500 Hz) so
- *   low-frequency pre-voicing buzz (<300 Hz, Spanish /b,d,g/) does not trigger early.
- * - Detects negative VOT (voicing lead) if clear periodicity precedes release.
- * - Rejects inaudible edge vibrations via relative RMS gate before voice onset. */
-double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
-    if (!samples || n < (size_t)(sample_rate / 25) || sample_rate <= 0) return PRON_VOT_NA;
+/* Internal VOT estimator also reporting burst sample index for post-VOT locus & burst moments.
+ * Uses 40 ms voicing window (3 periods at 75 Hz, Boersma 1993) to support low male voices. */
+static double estimate_vot_with_burst(const float *samples, size_t n, int sample_rate,
+                                      size_t *out_burst_sample) {
+    if (out_burst_sample) *out_burst_sample = 0;
+    if (!samples || sample_rate < 1000 || n < (size_t)(sample_rate / 25)) return PRON_VOT_NA;
 
     size_t step = (size_t)(sample_rate / 500); /* 2 ms */
     if (step < 8) step = 8;
@@ -1129,7 +1143,6 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
         return PRON_VOT_NA;
     }
 
-    /* Release burst: first 2 ms frame with abrupt mid/high-frequency energy (>18% of peak) */
     int burst_frame = -1;
     for (size_t f = 0; f < n_frames; f++) {
         if (hf_rms[f] > 0.18 * max_hf) {
@@ -1142,9 +1155,11 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
         return PRON_VOT_NA;
     }
 
-    size_t win = (size_t)(sample_rate / 50); /* 20 ms */
+    size_t win = (size_t)(sample_rate / 25); /* 40 ms (3 periods @ 75 Hz) */
     size_t hop = (size_t)(sample_rate / 200); /* 5 ms */
+    if (hop < 1) hop = 1;
     size_t burst_sample = (size_t)burst_frame * step;
+    if (out_burst_sample) *out_burst_sample = burst_sample;
 
     /* Check for voicing lead (negative VOT, e.g. Spanish /b,d,g/) before burst */
     if (burst_sample >= win) {
@@ -1164,9 +1179,9 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
     /* Positive VOT (voicing lag): scan forward for first audible periodic frame */
     for (size_t pos = burst_sample; pos + win <= n; pos += hop) {
         size_t f_idx = pos / step;
-        if (f_idx < n_frames && full_rms[f_idx] < 0.08 * max_rms) continue; /* reject edge vibrations */
+        if (f_idx < n_frames && full_rms[f_idx] < 0.08 * max_rms) continue;
         PitchResult pr = dsp_extract_pitch_ac(samples + pos, win, sample_rate, 75.0, 450.0);
-        if (pr.voiced && pr.voicing_strength > 0.42) {
+        if (pr.voiced && pr.voicing_strength > 0.45) {
             double vot_sec = (double)(pos - burst_sample) / (double)sample_rate;
             free(hf_rms); free(full_rms);
             return vot_sec * 1000.0;
@@ -1176,6 +1191,10 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
     free(hf_rms);
     free(full_rms);
     return PRON_VOT_NA;
+}
+
+double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
+    return estimate_vot_with_burst(samples, n, sample_rate, NULL);
 }
 
 /* Adaptive RMS Voice Activity Detector: locates the main spoken island in a short recording
@@ -1358,7 +1377,7 @@ int dsp_compute_spectrogram(const float *samples, size_t total_frames, int sampl
     size_t win_n = (size_t)round(0.008 * (double)sample_rate);
     if (win_n < 32) win_n = 32;
     size_t nfft = next_pow2(win_n < 512 ? 512 : win_n);
-    if (nfft > 2048) nfft = 2048;
+    if (nfft < win_n) nfft = next_pow2(win_n);
 
     double df = (double)sample_rate / (double)nfft;
     int n_bins = (int)floor(max_freq_hz / df) + 1;
@@ -1397,15 +1416,19 @@ int dsp_compute_spectrogram(const float *samples, size_t total_frames, int sampl
         }
     }
 
-    /* Normalize into [0, 1] over a 55 dB dynamic range below peak */
+    /* Normalize into [0, 1] over a 55 dB dynamic range below peak; pure silence stays black (0.0) */
     const double dyn_db = 55.0;
-    double floor_db = max_db - dyn_db;
     size_t total_cells = (size_t)n_cols * (size_t)n_bins;
-    for (size_t i = 0; i < total_cells; i++) {
-        double v = ((double)mag[i] - floor_db) / dyn_db;
-        if (v < 0.0) v = 0.0;
-        if (v > 1.0) v = 1.0;
-        mag[i] = (float)v;
+    if (max_db <= -119.0) {
+        memset(mag, 0, total_cells * sizeof(float));
+    } else {
+        double floor_db = max_db - dyn_db;
+        for (size_t i = 0; i < total_cells; i++) {
+            double v = ((double)mag[i] - floor_db) / dyn_db;
+            if (v < 0.0) v = 0.0;
+            if (v > 1.0) v = 1.0;
+            mag[i] = (float)v;
+        }
     }
 
     free(win);
@@ -1428,6 +1451,7 @@ AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, 
     if (!samples || total_frames == 0 || sample_rate <= 0) return out;
 
     if (start_sec < 0.0) start_sec = 0.0;
+    if (end_sec <= start_sec) return out;
     size_t s_idx = (size_t)floor(start_sec * (double)sample_rate);
     size_t e_idx = (size_t)ceil(end_sec * (double)sample_rate);
     if (e_idx > total_frames) e_idx = total_frames;
@@ -1453,9 +1477,13 @@ AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, 
 
     out.formants = dsp_extract_formants_burg(seg, len, sample_rate, max_formant_hz, 5);
     out.moments = dsp_spectral_moments(seg, len, sample_rate, 300.0, 0.48 * (double)sample_rate);
+    out.moments_bark = dsp_spectral_moments_bark(seg, len, sample_rate, 300.0, 0.48 * (double)sample_rate);
     out.pitch = dsp_extract_pitch_ac(seg, len, sample_rate, 75.0, 500.0);
-    out.pitch_contour = dsp_extract_pitch_contour(seg, len, sample_rate, 75.0, 500.0);
-    out.vot_ms = dsp_estimate_vot_ms(seg, len, sample_rate);
+    /* Allow 50 Hz floor for Mandarin Tone 3 creaky voice (Boersma 1993) */
+    out.pitch_contour = dsp_extract_pitch_contour(seg, len, sample_rate, 50.0, 500.0);
+
+    size_t burst_sample = 0;
+    out.vot_ms = estimate_vot_with_burst(seg, len, sample_rate, &burst_sample);
 
     /* Diphthong onset (+20 ms) and offset (-20 ms) formants (Patzold & Simpson 1997) */
     size_t win_40ms = (size_t)round(0.040 * (double)sample_rate);
@@ -1467,13 +1495,16 @@ AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, 
         out.formants_offset = out.formants;
     }
 
-    /* F2 onset at first glottal pulse post-VOT (Sussman et al. 1993 locus equations) */
-    if (out.vot_ms >= 0.0) {
-        size_t onset_idx = (size_t)round((out.vot_ms / 1000.0) * (double)sample_rate);
-        size_t win_25ms = (size_t)round(0.025 * (double)sample_rate);
-        if (onset_idx + win_25ms <= len) {
-            FormantResult fr_on = dsp_extract_formants_burg(seg + onset_idx, win_25ms, sample_rate, max_formant_hz, 4);
-            if (fr_on.count >= 2) out.f2_onset_hz = fr_on.freq[1];
+    /* Post-burst stop moments (Forrest 1988) & F2 onset at first glottal pulse post-VOT (Sussman 1993) */
+    if (out.vot_ms > (PRON_VOT_NA + 10.0) && burst_sample < len) {
+        out.burst_moments = dsp_stop_burst_moments(seg + burst_sample, len - burst_sample, sample_rate);
+        if (out.vot_ms >= 0.0) {
+            size_t onset_idx = burst_sample + (size_t)round((out.vot_ms / 1000.0) * (double)sample_rate);
+            size_t win_25ms = (size_t)round(0.025 * (double)sample_rate);
+            if (onset_idx + win_25ms <= len) {
+                FormantResult fr_on = dsp_extract_formants_burg(seg + onset_idx, win_25ms, sample_rate, max_formant_hz, 4);
+                if (fr_on.count >= 2) out.f2_onset_hz = fr_on.freq[1];
+            }
         }
     }
 

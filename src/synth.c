@@ -16,20 +16,13 @@ typedef struct {
     double y1, y2;
 } KlattResonator;
 
-/* Klatt (1980) 2nd-order antiresonator (Eqs. 4-5, SETABC.FOR):
- * y[n] = Ap*x[n] + Bp*x[n-1] + Cp*x[n-2] */
-typedef struct {
-    double ap, bp, cp;
-    double x1, x2;
-} KlattAntiRes;
-
 static void reson_reset(KlattResonator *r) {
     memset(r, 0, sizeof(*r));
 }
 
 static void reson_set(KlattResonator *r, double freq_hz, double bw_hz, int sr) {
     if (bw_hz < 10.0) bw_hz = 10.0;
-    double nyq = 0.48 * (double)sr;
+    double nyq = 0.46 * (double)sr;
     if (freq_hz > nyq) freq_hz = nyq;
     if (freq_hz < 0.0) freq_hz = 0.0;
 
@@ -47,27 +40,7 @@ static double reson_tick(KlattResonator *r, double x) {
     return y;
 }
 
-static void antires_reset(KlattAntiRes *r) {
-    memset(r, 0, sizeof(*r));
-}
-
-static void antires_set(KlattAntiRes *r, double freq_hz, double bw_hz, int sr) {
-    KlattResonator tmp;
-    reson_set(&tmp, freq_hz, bw_hz, sr);
-    double inv_a = (fabs(tmp.a) > 1e-12) ? (1.0 / tmp.a) : 1.0;
-    r->ap =  inv_a;
-    r->bp = -tmp.b * inv_a;
-    r->cp = -tmp.c * inv_a;
-}
-
-static double antires_tick(KlattAntiRes *r, double x) {
-    double y = r->ap * x + r->bp * r->x1 + r->cp * r->x2;
-    r->x2 = r->x1;
-    r->x1 = x;
-    return y;
-}
-
-/* Deterministic pseudo-Gaussian noise (Klatt 1980: sum of 16 uniforms - 8.0) */
+/* Deterministic pseudo-Gaussian noise (Klatt 1980: sum of 16 uniforms - 8.0, unit-ish RMS) */
 static double next_noise(uint32_t *state) {
     double s = 0.0;
     for (int i = 0; i < 16; i++) {
@@ -95,10 +68,9 @@ int synth_target_reference(const SpeakerProfile *profile,
 
     audio_free(out_buf);
 
-    /* Choose appropriate duration */
     double dur_sec = 0.38;
     if (target->pclass == PHONEME_VOWEL && target->ref_dur_ms > 40.0) {
-        dur_sec = (target->ref_dur_ms / 1000.0) + 0.08; /* include attack/release */
+        dur_sec = (target->ref_dur_ms / 1000.0) + 0.08;
     } else if (target->pclass == PHONEME_TONE) {
         dur_sec = 0.42;
     } else if (target->pclass == PHONEME_DIPHTHONG) {
@@ -120,26 +92,29 @@ int synth_target_reference(const SpeakerProfile *profile,
     double f0_mid = sqrt(f0_min * f0_max);
 
     /* Cascade resonators R5..R1 (Klatt 1980 descending order minimizes transients) */
-    KlattResonator r1, r2, r3, r4, r5, rgp;
-    KlattAntiRes rgz;
+    KlattResonator r1, r2, r3, r4, r5, rgp, r_tilt;
     reson_reset(&r1); reson_reset(&r2); reson_reset(&r3);
-    reson_reset(&r4); reson_reset(&r5); reson_reset(&rgp);
-    antires_reset(&rgz);
+    reson_reset(&r4); reson_reset(&r5); reson_reset(&rgp); reson_reset(&r_tilt);
 
-    /* Parallel noise branch for fricatives / stops */
+    /* Parallel noise branch for fricatives & stop bursts (Klatt 1980) */
     KlattResonator p2, p3, p4, p5, p6;
     reson_reset(&p2); reson_reset(&p3); reson_reset(&p4);
     reson_reset(&p5); reson_reset(&p6);
 
-    /* Spectral tilt (Fant 1997 LF-model: female/shorter VTL slightly softer glottal pole) */
-    double bgp_base = (alpha > 1.08) ? 120.0 : 100.0;
-    reson_set(&rgp, 0.0, bgp_base, sample_rate);
-    antires_set(&rgz, 1500.0, 6000.0, sample_rate);
+    /* Glottal shaping: RGP (0 Hz, 100 Hz) + Fant (1997) LF spectral tilt pole (Fa ~700 Hz M / 450 Hz F).
+     * Avoids Klatt RGZ(1500, 6000) +26 dB Nyquist boost at 44.1/48 kHz. */
+    reson_set(&rgp, 0.0, 100.0, sample_rate);
+    reson_set(&r_tilt, 0.0, (alpha > 1.08) ? 900.0 : 1400.0, sample_rate);
+
+    /* Sample-rate compensation for rgp(0,100) + r_tilt(0,1400) + first-difference radiation:
+     * keeps voiced excitation RMS ~= 0.5 across 8, 16, 44.1 and 48 kHz so HNR stays > +30 dB. */
+    double sr_ratio = (double)sample_rate / 10000.0;
+    double glot_gain = 350.0 * sr_ratio * sr_ratio;
 
     double phase = 0.0;
     double prev_uglot = 0.0;
     uint32_t rng = 0x12345678u;
-    size_t block = (size_t)(sample_rate / 200); /* 5 ms parameter update (Klatt NWS) */
+    size_t block = (size_t)(sample_rate / 200); /* 5 ms parameter update */
     if (block < 16) block = 16;
 
     double peak_amp = 1e-6;
@@ -147,7 +122,6 @@ int synth_target_reference(const SpeakerProfile *profile,
     if (target->pclass == PHONEME_VOWEL || target->pclass == PHONEME_DIPHTHONG || target->pclass == PHONEME_TONE) {
         double f1_s, f2_s, f3_s, f1_e, f2_e, f3_e;
         if (target->pclass == PHONEME_TONE) {
-            /* Carrier vowel /a/ scaled to speaker */
             f1_s = f1_e = 638.0 * alpha;
             f2_s = f2_e = 1353.0 * alpha;
             f3_s = f3_e = 2500.0 * alpha;
@@ -165,23 +139,23 @@ int synth_target_reference(const SpeakerProfile *profile,
         }
         double f4 = 3450.0 * alpha;
         double f5 = 4250.0 * alpha;
+        int use_r4 = (f4 < 0.44 * (double)sample_rate);
+        int use_r5 = (f5 < 0.44 * (double)sample_rate);
 
         for (size_t i = 0; i < n_frames; i++) {
             double frac = (double)i / (double)(n_frames - 1);
 
-            /* Update resonator coefficients every 5 ms */
             if (i % block == 0) {
                 double f1 = f1_s + (f1_e - f1_s) * frac;
                 double f2 = f2_s + (f2_e - f2_s) * frac;
                 double f3 = f3_s + (f3_e - f3_s) * frac;
-                reson_set(&r5, f5, 220.0, sample_rate);
-                reson_set(&r4, f4, 240.0, sample_rate);
+                if (use_r5) reson_set(&r5, f5, 220.0, sample_rate);
+                if (use_r4) reson_set(&r4, f4, 240.0, sample_rate);
                 reson_set(&r3, f3, 140.0, sample_rate);
                 reson_set(&r2, f2,  95.0, sample_rate);
                 reson_set(&r1, f1,  65.0, sample_rate);
             }
 
-            /* Instantaneous F0(t) */
             double f0;
             if (target->pclass == PHONEME_TONE) {
                 double chao = (frac <= 0.5)
@@ -189,36 +163,34 @@ int synth_target_reference(const SpeakerProfile *profile,
                                   : (target->chao_mid + (target->chao_end - target->chao_mid) * ((frac - 0.5) * 2.0));
                 f0 = chao_to_hz(chao, f0_min, f0_max);
             } else {
-                /* Natural mild declination (1.04 -> 0.94 * f0_mid, Klatt 1980) */
                 f0 = f0_mid * (1.04 - 0.10 * frac);
             }
 
-            /* Smooth 20 ms attack / 35 ms release envelope */
             double env = 1.0;
             double t_sec = (double)i / (double)sample_rate;
             if (t_sec < 0.020) env = t_sec / 0.020;
             else if (t_sec > dur_sec - 0.035) env = (dur_sec - t_sec) / 0.035;
             if (env < 0.0) env = 0.0;
 
-            /* Fractional-phase glottal pulse train (avoids stair-stepping on Mandarin tones) */
+            /* Fractional-phase glottal pulse train; scale by sqrt(120/f0) for flat loudness across F0 */
             phase += f0 / (double)sample_rate;
             double imp = 0.0;
             if (phase >= 1.0) {
                 phase -= 1.0;
-                imp = (f0 / 120.0) * env;
+                imp = sqrt(120.0 / (f0 > 40.0 ? f0 : 40.0)) * env * glot_gain;
             }
 
-            double glot = antires_tick(&rgz, reson_tick(&rgp, imp));
-            double rad = glot - prev_uglot; /* First-difference radiation (+6 dB/oct, Klatt Eq. 7) */
+            double glot = reson_tick(&r_tilt, reson_tick(&rgp, imp));
+            double rad = (glot - prev_uglot) * sr_ratio;
             prev_uglot = glot;
 
-            /* Tiny aspiration breathiness (Pierrehumbert 1997) */
-            double asp = 0.008 * env * next_noise(&rng);
+            /* Subtle physiological breathiness (~-35 dB relative to voiced source) */
+            double asp = 0.0015 * env * next_noise(&rng);
             double x = rad + asp;
 
-            /* Descending cascade R5 -> R4 -> R3 -> R2 -> R1 */
-            double y = reson_tick(&r5, x);
-            y = reson_tick(&r4, y);
+            double y = x;
+            if (use_r5) y = reson_tick(&r5, y);
+            if (use_r4) y = reson_tick(&r4, y);
             y = reson_tick(&r3, y);
             y = reson_tick(&r2, y);
             y = reson_tick(&r1, y);
@@ -227,7 +199,6 @@ int synth_target_reference(const SpeakerProfile *profile,
             if (fabs(y) > peak_amp) peak_amp = fabs(y);
         }
     } else if (target->pclass == PHONEME_FRICATIVE) {
-        /* Parallel fricative branch (Klatt 1980 Table III + Halle & Stevens 1997 + Shadle 1991) */
         double cog = (target->ref_cog_hz > 500.0 ? target->ref_cog_hz : 4000.0) * beta;
         double pk  = (target->ref_peak_hz > 500.0 ? target->ref_peak_hz : cog) * beta;
         int is_sh  = (strcmp(target->ipa, "ʂ") == 0);
@@ -250,18 +221,14 @@ int synth_target_reference(const SpeakerProfile *profile,
             double n_in = next_noise(&rng) * env;
             double y = 0.0;
             if (is_sh) {
-                /* Halle & Stevens (1997): /ʂ/ has F2 coupling (~-8 dB) + F3 & F4 peaks */
                 y = -0.35 * reson_tick(&p2, n_in) + 1.0 * reson_tick(&p3, n_in)
                     - 0.85 * reson_tick(&p4, n_in) + 0.45 * reson_tick(&p5, n_in);
             } else if (is_x_m) {
-                /* Halle & Stevens (1997): /ɕ/ decouples F2 (A2=0), strong high F4/F5 */
                 y = 0.70 * reson_tick(&p3, n_in) - 1.0 * reson_tick(&p4, n_in)
                     + 0.90 * reson_tick(&p5, n_in) - 0.50 * reson_tick(&p6, n_in);
             } else if (is_vel) {
-                /* Velar wall source /x/: prominent F2/F3 peak + wider bypass */
                 y = 1.0 * reson_tick(&p3, n_in) - 0.35 * reson_tick(&p5, n_in) + 0.08 * n_in;
             } else {
-                /* Palatal /ç/ or alveolar /s/ */
                 y = -0.75 * reson_tick(&p4, n_in) + 1.0 * reson_tick(&p5, n_in) - 0.45 * reson_tick(&p6, n_in);
             }
 
@@ -269,34 +236,42 @@ int synth_target_reference(const SpeakerProfile *profile,
             if (fabs(y) > peak_amp) peak_amp = fabs(y);
         }
     } else if (target->pclass == PHONEME_STOP) {
-        /* Stop: 10 ms burst + VOT aspiration + carrier vowel /a/ */
+        /* Stop: 20 ms silence + 10 ms parallel burst + VOT aspiration + voiced carrier /a/ */
+        double burst_start = 0.020;
         double vot_sec = 0.5 * (target->vot_min_ms + target->vot_max_ms) / 1000.0;
-        if (vot_sec < 0.010) vot_sec = 0.010;
-        if (vot_sec > 0.120) vot_sec = 0.120;
+        if (vot_sec < 0.012) vot_sec = 0.012;
+        if (vot_sec > 0.110) vot_sec = 0.110;
+        double voice_start = burst_start + vot_sec;
 
-        reson_set(&r5, 4250.0 * alpha, 220.0, sample_rate);
-        reson_set(&r4, 3450.0 * alpha, 240.0, sample_rate);
+        double f4 = 3450.0 * alpha;
+        double f5 = 4250.0 * alpha;
+        int use_r4 = (f4 < 0.44 * (double)sample_rate);
+        int use_r5 = (f5 < 0.44 * (double)sample_rate);
+
+        if (use_r5) reson_set(&r5, f5, 220.0, sample_rate);
+        if (use_r4) reson_set(&r4, f4, 240.0, sample_rate);
         reson_set(&r3, 2500.0 * alpha, 150.0, sample_rate);
         reson_set(&r2, 1353.0 * alpha, 100.0, sample_rate);
         reson_set(&r1,  638.0 * alpha,  80.0, sample_rate);
-        reson_set(&p4, 3200.0 * alpha, 600.0, sample_rate);
+        reson_set(&p4, 3000.0 * alpha, 700.0, sample_rate);
 
         for (size_t i = 0; i < n_frames; i++) {
             double t_sec = (double)i / (double)sample_rate;
-            double x = 0.0;
+            double cascade_in = 0.0;
+            double parallel_out = 0.0;
 
-            /* 0..10 ms release burst */
-            if (t_sec < 0.010) {
-                x += 0.9 * reson_tick(&p4, next_noise(&rng));
+            /* 10 ms release burst routed through parallel branch (Klatt 1980) */
+            if (t_sec >= burst_start && t_sec < burst_start + 0.010) {
+                parallel_out = 0.35 * reson_tick(&p4, next_noise(&rng));
             }
-            /* 0..vot_sec glottal aspiration noise through cascade */
-            if (t_sec < vot_sec) {
-                x += 0.35 * next_noise(&rng);
+            /* Glottal aspiration during VOT interval */
+            if (t_sec >= burst_start && t_sec < voice_start) {
+                cascade_in += 0.08 * next_noise(&rng);
             }
-            /* >= vot_sec voiced /a/ */
-            if (t_sec >= vot_sec) {
+            /* Voiced carrier /a/ after VOT */
+            if (t_sec >= voice_start) {
                 double env = 1.0;
-                if (t_sec < vot_sec + 0.015) env = (t_sec - vot_sec) / 0.015;
+                if (t_sec < voice_start + 0.015) env = (t_sec - voice_start) / 0.015;
                 else if (t_sec > dur_sec - 0.040) env = (dur_sec - t_sec) / 0.040;
                 if (env < 0.0) env = 0.0;
 
@@ -304,25 +279,26 @@ int synth_target_reference(const SpeakerProfile *profile,
                 double imp = 0.0;
                 if (phase >= 1.0) {
                     phase -= 1.0;
-                    imp = (f0_mid / 120.0) * env;
+                    imp = sqrt(120.0 / (f0_mid > 40.0 ? f0_mid : 40.0)) * env * glot_gain;
                 }
-                double glot = antires_tick(&rgz, reson_tick(&rgp, imp));
-                x += (glot - prev_uglot);
+                double glot = reson_tick(&r_tilt, reson_tick(&rgp, imp));
+                cascade_in += (glot - prev_uglot) * sr_ratio;
                 prev_uglot = glot;
             }
 
-            double y = reson_tick(&r5, x);
-            y = reson_tick(&r4, y);
+            double y = cascade_in;
+            if (use_r5) y = reson_tick(&r5, y);
+            if (use_r4) y = reson_tick(&r4, y);
             y = reson_tick(&r3, y);
             y = reson_tick(&r2, y);
             y = reson_tick(&r1, y);
+            y += parallel_out;
 
             samples[i] = (float)y;
             if (fabs(y) > peak_amp) peak_amp = fabs(y);
         }
     }
 
-    /* Peak-normalize to -3 dB (~0.70) */
     double gain = 0.70 / peak_amp;
     for (size_t i = 0; i < n_frames; i++) {
         samples[i] = (float)((double)samples[i] * gain);
@@ -331,6 +307,7 @@ int synth_target_reference(const SpeakerProfile *profile,
     out_buf->samples = samples;
     out_buf->num_frames = n_frames;
     out_buf->sample_rate = sample_rate;
+    out_buf->orig_channels = 1;
     out_buf->duration = (double)n_frames / (double)sample_rate;
     snprintf(out_buf->file_name, sizeof(out_buf->file_name), "klatt_%s.wav", target->ipa);
     return 0;
