@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Audio & local recordings
+*.wav
+*.mp3
+*.flac
+*.ogg
+recordings/
+data/raw/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
