@@ -29,7 +29,9 @@ typedef struct {
     double l1_f3[5];
     double l1_f4[5];
     int l1_vowel_set[5];
-    int l1_vowel_reps[5];   /* Repetition counter for incremental averaging (Barreda & Nearey 2018) */
+    int l1_vowel_reps[5];   /* Repetition counter for F1/F2 incremental averaging */
+    int l1_f3_reps[5];      /* Independent repetition counter for F3 */
+    int l1_f4_reps[5];      /* Independent repetition counter for F4 (prevents default-value bleed) */
 
     /* Derived anatomical & normalization variables */
     double vtl_cm;          /* Least-squares uniform-tube VTL estimate (cm, Fitch 1997 / Fant 1960) */
@@ -45,6 +47,9 @@ typedef struct {
     double base_vot_ms;     /* Native unaspirated /p,t,k/ VOT */
     double f0_min_hz;       /* Comfortable pitch floor P5 (Hz) */
     double f0_max_hz;       /* Comfortable pitch ceiling P95 (Hz) */
+    int s_calibrated;       /* Persisted wizard flags */
+    int f0_min_cal;
+    int f0_max_cal;
 } SpeakerProfile;
 
 /* Reference target definition for an L2 phoneme (population norms) */

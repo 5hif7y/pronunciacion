@@ -116,7 +116,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 310.0, .ref_f2 = 1505.0, .ref_f3 = 2205.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
         .f3_weight = 0.90, .is_front_rounded = 1,
-        .ref_dur_ms = 160.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 160.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "ʏ", .label = "Aleman /ʏ/ (ü laxa corta)", .example = "Mücke / füllen",
@@ -124,7 +124,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 374.0, .ref_f2 = 1431.0, .ref_f3 = 2284.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
         .f3_weight = 0.90, .is_front_rounded = 1,
-        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 70.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "øː", .label = "Aleman /øː/ (ö tensa larga)", .example = "schön / Höhle",
@@ -132,7 +132,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 375.0, .ref_f2 = 1458.0, .ref_f3 = 2220.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.75,
         .f3_weight = 0.90, .is_front_rounded = 1,
-        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 155.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "œ", .label = "Aleman /œ/ (ö laxa corta)", .example = "Hölle / können",
@@ -140,7 +140,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 437.0, .ref_f2 = 1504.0, .ref_f3 = 2179.0,
         .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.80,
         .f3_weight = 0.90, .is_front_rounded = 1,
-        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 70.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "iː", .label = "Aleman /iː/ (i tensa larga)", .example = "Miete / bieten",
@@ -148,7 +148,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 290.0, .ref_f2 = 1986.0, .ref_f3 = 2493.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 160.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 160.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "ɪ", .label = "Aleman /ɪ/ (i laxa corta)", .example = "Mitte / bitten",
@@ -156,7 +156,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 343.0, .ref_f2 = 1803.0, .ref_f3 = 2483.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 70.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "eː", .label = "Aleman /eː/ (e tensa cerrada)", .example = "Beet / beten",
@@ -164,7 +164,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 372.0, .ref_f2 = 1879.0, .ref_f3 = 2486.0,
         .sd_f1_bark = 0.50, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 155.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "ɛ", .label = "Aleman /ɛ/ (e laxa abierta)", .example = "Bett / kennen",
@@ -172,7 +172,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 498.0, .ref_f2 = 1639.0, .ref_f3 = 2451.0,
         .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 72.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 72.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "aː", .label = "Aleman /aː/ (a larga - duracion)", .example = "Staat / Bahn",
@@ -196,7 +196,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 380.0, .ref_f2 = 907.0, .ref_f3 = 2415.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 155.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "ɔ", .label = "Aleman /ɔ/ (o laxa abierta)", .example = "offen / Sonne",
@@ -204,7 +204,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 506.0, .ref_f2 = 1060.0, .ref_f3 = 2415.0,
         .sd_f1_bark = 0.60, .sd_f2_bark = 0.80, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 70.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "uː", .label = "Aleman /uː/ (u tensa larga)", .example = "Mus / spuken",
@@ -212,7 +212,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 309.0, .ref_f2 = 961.0, .ref_f3 = 2366.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 155.0, .dur_weight = 0.25, .is_tense = 1
+        .ref_dur_ms = 155.0, .dur_weight = 0.55, .is_tense = 1
     },
     {
         .ipa = "ʊ", .label = "Aleman /ʊ/ (u laxa corta)", .example = "muss / spucken",
@@ -220,7 +220,7 @@ static const L2TargetNorm GERMAN_TARGETS[] = {
         .ref_f1 = 382.0, .ref_f2 = 1058.0, .ref_f3 = 2363.0,
         .sd_f1_bark = 0.55, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
         .f3_weight = 0.35, .is_front_rounded = 0,
-        .ref_dur_ms = 70.0, .dur_weight = 0.25, .is_tense = 0
+        .ref_dur_ms = 70.0, .dur_weight = 0.55, .is_tense = 0
     },
     {
         .ipa = "ə", .label = "Aleman /ə/ (schwa cerrada)", .example = "bitte / Gabe",
@@ -289,6 +289,7 @@ double phon_hz_to_bark_ext(double hz) {
 
 double phon_bark_to_hz(double bark) {
     double z = bark + 0.53;
+    if (z < 0.0) z = 0.0;
     if (z >= 26.8) z = 26.79;
     return 1960.0 * z / (26.81 - z);
 }
@@ -372,18 +373,26 @@ void phon_profile_set_l1_vowel_ex(SpeakerProfile *p, int idx, double f1, double 
     if (r <= 0) {
         if (f1 > 100.0) p->l1_f1[idx] = f1;
         if (f2 > 300.0) p->l1_f2[idx] = f2;
-        if (f3 > 1000.0) p->l1_f3[idx] = f3;
-        if (f4 > 2000.0) p->l1_f4[idx] = f4;
         p->l1_vowel_reps[idx] = 1;
     } else {
-        /* Running mean across repetitions (Barreda & Nearey 2018) */
         double nr = (double)(r + 1);
         if (f1 > 100.0) p->l1_f1[idx] = (p->l1_f1[idx] * (double)r + f1) / nr;
         if (f2 > 300.0) p->l1_f2[idx] = (p->l1_f2[idx] * (double)r + f2) / nr;
-        if (f3 > 1000.0) p->l1_f3[idx] = (p->l1_f3[idx] * (double)r + f3) / nr;
-        if (f4 > 2000.0) p->l1_f4[idx] = (p->l1_f4[idx] * (double)r + f4) / nr;
         p->l1_vowel_reps[idx] = r + 1;
     }
+
+    /* Independent repetition counters for F3 and F4 prevent default male values from bleeding in */
+    if (f3 > 1000.0) {
+        int r3 = p->l1_f3_reps[idx];
+        p->l1_f3[idx] = (r3 <= 0) ? f3 : ((p->l1_f3[idx] * (double)r3 + f3) / (double)(r3 + 1));
+        p->l1_f3_reps[idx] = r3 + 1;
+    }
+    if (f4 > 2000.0) {
+        int r4 = p->l1_f4_reps[idx];
+        p->l1_f4[idx] = (r4 <= 0) ? f4 : ((p->l1_f4[idx] * (double)r4 + f4) / (double)(r4 + 1));
+        p->l1_f4_reps[idx] = r4 + 1;
+    }
+
     p->l1_vowel_set[idx] = 1;
     p->calibrated = 1;
     phon_profile_recompute(p);
@@ -487,10 +496,17 @@ int phon_profile_save_json(const SpeakerProfile *p, const char *path) {
             p->l1_vowel_set[0], p->l1_vowel_set[1], p->l1_vowel_set[2], p->l1_vowel_set[3], p->l1_vowel_set[4]);
     fprintf(fp, "  \"l1_vowel_reps\": [%d, %d, %d, %d, %d],\n",
             p->l1_vowel_reps[0], p->l1_vowel_reps[1], p->l1_vowel_reps[2], p->l1_vowel_reps[3], p->l1_vowel_reps[4]);
+    fprintf(fp, "  \"l1_f3_reps\": [%d, %d, %d, %d, %d],\n",
+            p->l1_f3_reps[0], p->l1_f3_reps[1], p->l1_f3_reps[2], p->l1_f3_reps[3], p->l1_f3_reps[4]);
+    fprintf(fp, "  \"l1_f4_reps\": [%d, %d, %d, %d, %d],\n",
+            p->l1_f4_reps[0], p->l1_f4_reps[1], p->l1_f4_reps[2], p->l1_f4_reps[3], p->l1_f4_reps[4]);
     fprintf(fp, "  \"s_cog_hz\": %.2f,\n", p->s_cog_hz);
     fprintf(fp, "  \"base_vot_ms\": %.2f,\n", p->base_vot_ms);
     fprintf(fp, "  \"f0_min_hz\": %.2f,\n", p->f0_min_hz);
-    fprintf(fp, "  \"f0_max_hz\": %.2f\n", p->f0_max_hz);
+    fprintf(fp, "  \"f0_max_hz\": %.2f,\n", p->f0_max_hz);
+    fprintf(fp, "  \"s_calibrated\": %d,\n", p->s_calibrated);
+    fprintf(fp, "  \"f0_min_cal\": %d,\n", p->f0_min_cal);
+    fprintf(fp, "  \"f0_max_cal\": %d\n", p->f0_max_cal);
     fprintf(fp, "}\n");
     fclose(fp);
     return 0;
@@ -551,10 +567,17 @@ int phon_profile_load_json(SpeakerProfile *p, const char *path) {
     parse_double_array5(buf, "\"l1_f4\"", tmp.l1_f4);
     parse_int_array5(buf, "\"l1_vowel_set\"", tmp.l1_vowel_set);
     parse_int_array5(buf, "\"l1_vowel_reps\"", tmp.l1_vowel_reps);
+    if (parse_int_array5(buf, "\"l1_f3_reps\"", tmp.l1_f3_reps) != 0)
+        memcpy(tmp.l1_f3_reps, tmp.l1_vowel_reps, sizeof(tmp.l1_f3_reps));
+    if (parse_int_array5(buf, "\"l1_f4_reps\"", tmp.l1_f4_reps) != 0)
+        memcpy(tmp.l1_f4_reps, tmp.l1_vowel_reps, sizeof(tmp.l1_f4_reps));
     parse_double_field(buf, "\"s_cog_hz\"", &tmp.s_cog_hz);
     parse_double_field(buf, "\"base_vot_ms\"", &tmp.base_vot_ms);
     parse_double_field(buf, "\"f0_min_hz\"", &tmp.f0_min_hz);
     parse_double_field(buf, "\"f0_max_hz\"", &tmp.f0_max_hz);
+    parse_int_field(buf, "\"s_calibrated\"", &tmp.s_calibrated);
+    parse_int_field(buf, "\"f0_min_cal\"", &tmp.f0_min_cal);
+    parse_int_field(buf, "\"f0_max_cal\"", &tmp.f0_max_cal);
 
     phon_profile_recompute(&tmp);
     *p = tmp;
@@ -647,14 +670,25 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         }
 
         double dm = sqrt(z1 * z1 + z2 * z2 + w3 * z3 * z3 + w_dur * z_dur * z_dur);
+        int missing_critical_f3 = ((obs->formants.count < 3 || obs->formants.freq[2] <= 500.0) &&
+                                   (target->is_front_rounded || w3 >= 0.80));
+        double pass_thresh = missing_critical_f3 ? 1.05 : 1.35;
+
         res.mahalanobis_dist = dm;
-        res.score_0_100 = 100.0 * exp(-0.22 * dm * dm);
-        res.pass = (dm <= 1.8);
+        res.score_0_100 = 100.0 * exp(-0.28 * dm * dm);
+        if (missing_critical_f3 && res.score_0_100 > 85.0) res.score_0_100 = 85.0;
+        res.pass = (dm <= pass_thresh);
 
         if (res.pass) {
-            snprintf(res.feedback, sizeof(res.feedback),
-                     "Excelente! Dentro de tu zona objetivo (D_M=%.2f, dur=%.0f ms).",
-                     dm, obs->duration_ms);
+            if (missing_critical_f3) {
+                snprintf(res.feedback, sizeof(res.feedback),
+                         "En zona F1/F2 (D_M=%.2f), pero F3 no detectado: verifica redondeamiento/rotizacion.",
+                         dm);
+            } else {
+                snprintf(res.feedback, sizeof(res.feedback),
+                         "Excelente! Dentro de tu zona objetivo (D_M=%.2f, dur=%.0f ms).",
+                         dm, obs->duration_ms);
+            }
         } else {
             char hint[320] = "";
             /* Priority 1: duration mismatch on duration-dominated contrasts like /a:-a/ (Gao 2020) */
@@ -716,20 +750,25 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
             return res;
         }
 
-        double z1s = (phon_hz_to_bark(obs->formants_onset.freq[0]) - phon_hz_to_bark(res.pred_f1_hz)) / 0.75;
-        double z2s = (phon_hz_to_bark(obs->formants_onset.freq[1]) - phon_hz_to_bark(res.pred_f2_hz)) / 0.90;
-        double z1e = (phon_hz_to_bark(obs->formants_offset.freq[0]) - phon_hz_to_bark(res.pred_f1_end_hz)) / 0.75;
-        double z2e = (phon_hz_to_bark(obs->formants_offset.freq[1]) - phon_hz_to_bark(res.pred_f2_end_hz)) / 0.90;
+        double sd1s = effective_sd_bark(target->sd_f1_bark, res.pred_f1_hz);
+        double sd2s = effective_sd_bark(target->sd_f2_bark, res.pred_f2_hz);
+        double sd1e = effective_sd_bark(target->sd_f1_bark, res.pred_f1_end_hz);
+        double sd2e = effective_sd_bark(target->sd_f2_bark, res.pred_f2_end_hz);
+        double z1s = (phon_hz_to_bark(obs->formants_onset.freq[0]) - phon_hz_to_bark(res.pred_f1_hz)) / sd1s;
+        double z2s = (phon_hz_to_bark(obs->formants_onset.freq[1]) - phon_hz_to_bark(res.pred_f2_hz)) / sd2s;
+        double z1e = (phon_hz_to_bark(obs->formants_offset.freq[0]) - phon_hz_to_bark(res.pred_f1_end_hz)) / sd1e;
+        double z2e = (phon_hz_to_bark(obs->formants_offset.freq[1]) - phon_hz_to_bark(res.pred_f2_end_hz)) / sd2e;
         double z3e = 0.0;
         if (target->ref_f3_end > 500.0 && obs->formants_offset.count >= 3 && obs->formants_offset.freq[2] > 500.0) {
             double pred_f3_end = target->ref_f3_end * profile->alpha_nearey;
-            z3e = (phon_hz_to_bark(obs->formants_offset.freq[2]) - phon_hz_to_bark(pred_f3_end)) / 0.85;
+            double sd3e = effective_sd_bark(target->sd_f3_bark, pred_f3_end);
+            z3e = (phon_hz_to_bark(obs->formants_offset.freq[2]) - phon_hz_to_bark(pred_f3_end)) / sd3e;
         }
 
         double dm = sqrt(0.5 * (z1s * z1s + z2s * z2s + z1e * z1e + z2e * z2e) + 0.6 * z3e * z3e);
         res.mahalanobis_dist = dm;
-        res.score_0_100 = 100.0 * exp(-0.22 * dm * dm);
-        res.pass = (dm <= 1.9);
+        res.score_0_100 = 100.0 * exp(-0.26 * dm * dm);
+        res.pass = (dm <= 1.55);
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
@@ -774,8 +813,8 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, M3=%.2f.",
-                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz, obs->moments.skewness);
+                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, M3_Bk=%.2f.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz, obs->moments_bark.skewness);
         } else if (diff_cog > 0.0) {
             snprintf(res.feedback, sizeof(res.feedback),
                      is_wall
@@ -808,13 +847,17 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                      "Pre-sonorizacion detectada (VOT=%.1f ms): evita vibrar las cuerdas antes de soltar la oclusion.",
                      obs->vot_ms);
         } else {
-            /* Stevens (1998 p. 465): in aspirated stops F2 transition happens during aspiration,
-             * so post-VOT locus classification is only reliable for unaspirated stops. */
+            /* Stevens (1998 p. 465): post-VOT locus is reliable for unaspirated stops;
+             * for aspirated stops use Forrest (1988) first-40ms burst spectral CoG. */
             int is_aspirated = (target->vot_min_ms >= 40.0);
             const char *place = is_aspirated ? "" : classify_stop_locus(obs->f2_onset_hz, obs->formants.freq[1], profile->alpha_nearey);
-            char locus_tag[64] = "";
+            char locus_tag[80] = "";
             if (place[0] != '\0') {
                 snprintf(locus_tag, sizeof(locus_tag), " | Locus F2=%.0f Hz (%s)", obs->f2_onset_hz, place);
+            } else if (is_aspirated && obs->burst_moments.cog > 200.0) {
+                double bcog = obs->burst_moments.cog / profile->beta_sibilant;
+                const char *bplace = (bcog < 2200.0) ? "labial" : (bcog < 3600.0 ? "velar" : "alveolar");
+                snprintf(locus_tag, sizeof(locus_tag), " | Burst CoG=%.0f Hz (%s)", obs->burst_moments.cog, bplace);
             }
 
             /* Lisker & Abramson (1964): velars (/k/) have systematically longer VOT (up to ~45-55 ms unaspirated) */

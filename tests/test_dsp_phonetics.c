@@ -370,7 +370,6 @@ static void test_boersma_hillenbrand_and_klatt(void) {
     memset(&sp, 0, sizeof(sp));
     assert(dsp_compute_spectrogram(two_words, 32000, sr, 0.2, 0.6, 5000.0, 64, &sp) == 0);
     assert(sp.n_cols == 64 && sp.n_bins > 32);
-    /* Peak bin in middle column should be near 2000 Hz (2000/5000 * n_bins) */
     int mid_col = 32, best_b = 0;
     float best_v = -1.0f;
     for (int b = 0; b < sp.n_bins; b++) {
@@ -384,6 +383,97 @@ static void test_boersma_hillenbrand_and_klatt(void) {
     free(two_words);
 }
 
+static void test_audit_regressions(void) {
+    printf("[TEST] Audit Regressions (F4 bleed, /i/ vs /y/, missing F3, all 4 tones, CTC OOB, UTF-8, silence)...\n");
+    const int sr = 16000;
+
+    /* A7: F4 independent repetition counter (Rep1 f4=0, Rep2 f4=4400 -> must be 4400, not 4050) */
+    SpeakerProfile pf;
+    phon_profile_init_default(&pf);
+    phon_profile_set_l1_vowel_ex(&pf, 0, 340.0, 2500.0, 3200.0, 0.0);
+    phon_profile_set_l1_vowel_ex(&pf, 0, 340.0, 2500.0, 3200.0, 4400.0);
+    assert(fabs(pf.l1_f4[0] - 4400.0) < 1e-3);
+
+    /* A5: JSON persistence of s_calibrated, f0_min_cal, f0_max_cal */
+    pf.s_calibrated = 1; pf.f0_min_cal = 1; pf.f0_max_cal = 1;
+    assert(phon_profile_save_json(&pf, "/tmp/pron_reg_prof.json") == 0);
+    SpeakerProfile pf2;
+    assert(phon_profile_load_json(&pf2, "/tmp/pron_reg_prof.json") == 0);
+    assert(pf2.s_calibrated == 1 && pf2.f0_min_cal == 1 && pf2.f0_max_cal == 1);
+
+    /* C6: Spanish /i/ (286, 2147, 2950 Hz) must FAIL against Mandarin /y/ */
+    SpeakerProfile pm;
+    phon_profile_init_default(&pm);
+    const L2TargetNorm *zh_y = phon_get_target(LANG_MANDARIN, 0);
+    AcousticAnalysis obs_i;
+    memset(&obs_i, 0, sizeof(obs_i));
+    obs_i.formants.count = 3;
+    obs_i.formants.freq[0] = 286.0;
+    obs_i.formants.freq[1] = 2147.0;
+    obs_i.formants.freq[2] = 2950.0;
+    JudgeResult jr_iy = phon_judge_production(&pm, zh_y, &obs_i);
+    printf("       Spanish /i/ vs Mandarin /y/ -> dm=%.2f pass=%d\n", jr_iy.mahalanobis_dist, jr_iy.pass);
+    assert(jr_iy.pass == 0);
+
+    /* A6: Missing F3 (count == 2) on /y:/ must warn and cap score <= 85 */
+    const L2TargetNorm *de_y = phon_get_target(LANG_GERMAN, 0);
+    AcousticAnalysis obs_nof3;
+    memset(&obs_nof3, 0, sizeof(obs_nof3));
+    obs_nof3.duration_ms = 160.0;
+    obs_nof3.formants.count = 2;
+    obs_nof3.formants.freq[0] = de_y->ref_f1;
+    obs_nof3.formants.freq[1] = de_y->ref_f2;
+    JudgeResult jr_nf3 = phon_judge_production(&pm, de_y, &obs_nof3);
+    assert(jr_nf3.score_0_100 <= 85.1 && strstr(jr_nf3.feedback, "F3 no detectado") != NULL);
+
+    /* C5: Klatt closed-loop on ALL 4 Mandarin tones [55], [35], [214], [51] */
+    for (int idx = 9; idx <= 12; idx++) {
+        const L2TargetNorm *tn = phon_get_target(LANG_MANDARIN, idx);
+        AudioBuffer b;
+        memset(&b, 0, sizeof(b));
+        assert(synth_target_reference(&pm, tn, sr, &b) == 0);
+        assert(b.orig_channels == 1);
+        AcousticAnalysis at = dsp_analyze_segment(b.samples, b.num_frames, sr, 0.03, b.duration - 0.03, 5000.0);
+        JudgeResult jrt = phon_judge_production(&pm, tn, &at);
+        printf("       Klatt Mandarin Tone [%s] -> score=%.1f pass=%d (%s)\n",
+               tn->ipa, jrt.score_0_100, jrt.pass, jrt.feedback);
+        assert(jrt.pass == 1);
+        audio_free(&b);
+    }
+
+    /* A11: Silence spectrogram must be 0.0 (black), and NaN input must not leak NaN formants */
+    float sil[2048] = {0};
+    Spectrogram sp_sil;
+    memset(&sp_sil, 0, sizeof(sp_sil));
+    assert(dsp_compute_spectrogram(sil, 2048, sr, 0.0, 0.12, 5000.0, 16, &sp_sil) == 0);
+    assert(sp_sil.mag_db[0] == 0.0f);
+    dsp_spectrogram_free(&sp_sil);
+
+    float nan_s[2048] = {0};
+    nan_s[256] = NAN;
+    FormantResult fr_nan = dsp_extract_formants_burg(nan_s, 2048, sr, 5000.0, 5);
+    for (int k = 0; k < fr_nan.count; k++) assert(isfinite(fr_nan.freq[k]));
+
+    /* C4: CTC OOB token validation & tie-break */
+    float lp[9];
+    for (int i = 0; i < 9; i++) lp[i] = -1.0f;
+    int32_t bad_tg[2] = {1, 99}, pt[3] = {0};
+    assert(ctc_forced_align(lp, 3, 3, bad_tg, 2, 0, pt) == -1);
+    int32_t ok_tg[2] = {1, 2};
+    assert(ctc_forced_align(lp, 3, 3, ok_tg, 2, 0, pt) == 0);
+
+    /* A12: UTF-8 safe split on "müde" (merge "m"+"ü", split at byte 1 -> "m" | "ü", never mid-char) */
+    AlignProject ap;
+    align_project_init(&ap);
+    align_sync_words(&ap, "müde");
+    align_merge_ipa_groups(&ap, 0, 0); /* "m" + "ü" -> "mü" (3 bytes: 'm', 0xC3, 0xBC) */
+    align_split_ipa_group(&ap, 0, 0, 2); /* byte 2 is continuation byte 0xBC -> must advance past it (no corrupt split) */
+    assert(strcmp(ap.words[0].groups[0].graphemes, "mü") == 0);
+    align_split_ipa_group(&ap, 0, 0, 1); /* byte 1 is start of 'ü' -> clean split "m" | "ü" */
+    assert(strcmp(ap.words[0].groups[0].graphemes, "m") == 0);
+    assert(strcmp(ap.words[0].groups[1].graphemes, "ü") == 0);
+}
+
 int main(void) {
     test_fft_and_moments();
     test_burg_formants_and_pitch();
@@ -391,6 +481,7 @@ int main(void) {
     test_dynamic_chao_tone_judge();
     test_vad_and_f2_prime();
     test_boersma_hillenbrand_and_klatt();
+    test_audit_regressions();
     test_ctc_forced_aligner();
     test_align_model();
     printf("ALL C11 TESTS PASSED!\n");
