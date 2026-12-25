@@ -9,6 +9,7 @@ extern "C" {
 
 #define PRON_MAX_FORMANTS   5
 #define PRON_CONTOUR_POINTS 11
+#define PRON_VOT_NA        (-1000.0) /* Sentinel for unavailable VOT (negative VOT = voicing lead) */
 
 typedef struct {
     double re;
@@ -53,7 +54,7 @@ typedef struct {
     PitchContour pitch_contour;
     double rms_db;
     double zcr;                    /* Zero-crossing rate */
-    double vot_ms;                 /* Estimated Voice Onset Time in ms (-1 if N/A) */
+    double vot_ms;                 /* Estimated Voice Onset Time in ms (negative=lead, PRON_VOT_NA if N/A) */
     double duration_ms;
 } AcousticAnalysis;
 

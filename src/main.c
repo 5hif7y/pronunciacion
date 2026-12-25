@@ -858,11 +858,14 @@ static void draw_frame(AppState *app) {
         if (app->has_analysis) {
             const AcousticAnalysis *a = &app->last_analysis;
             char meas[256];
+            char vot_str[24];
+            if (a->vot_ms <= PRON_VOT_NA + 10.0) snprintf(vot_str, sizeof(vot_str), "N/A");
+            else snprintf(vot_str, sizeof(vot_str), "%.1f", a->vot_ms);
             snprintf(meas, sizeof(meas),
-                     "F1=%.0f F2=%.0f F3=%.0f F4=%.0f Hz (p=%d) | CoG=%.0f | F0=%.1f | VOT=%.1f | %.0f ms",
+                     "F1=%.0f F2=%.0f F3=%.0f F4=%.0f Hz (p=%d) | CoG=%.0f | F0=%.1f | VOT=%s | %.0f ms",
                      a->formants.freq[0], a->formants.freq[1], a->formants.freq[2], a->formants.freq[3],
                      a->formants.selected_lpc_order, a->moments.cog,
-                     a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->vot_ms, a->duration_ms);
+                     a->pitch.voiced ? a->pitch.f0_hz : 0.0, vot_str, a->duration_ms);
             nui_ui_label_ex(ui, meas, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
 
             int vw[3] = { 90, 120, 0 };

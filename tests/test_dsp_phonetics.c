@@ -166,6 +166,16 @@ static void test_l1_to_l2_calibration_and_judge(void) {
 
     /* Verify Kiel Corpus German catalog has all 22 targets (16 monophthongs + 3 diphthongs + 2 fric + 1 stop) */
     assert(phon_get_target_count(LANG_GERMAN) == 22);
+
+    /* Test negative VOT (Spanish pre-voicing / voicing lead, Lisker & Abramson 1964) */
+    const L2TargetNorm *zh_p = phon_get_target(LANG_MANDARIN, 5); /* unaspirated /p,t,k/ */
+    assert(strcmp(zh_p->ipa, "p") == 0);
+    memset(&obs, 0, sizeof(obs));
+    obs.vot_ms = -95.0;
+    JudgeResult jr_lead = phon_judge_production(&prof, zh_p, &obs);
+    printf("       Mandarin /p/ with voicing lead (-95ms) -> pass=%d, msg=\"%s\"\n",
+           jr_lead.pass, jr_lead.feedback);
+    assert(jr_lead.pass == 0 && strstr(jr_lead.feedback, "Pre-sonorizacion") != NULL);
 }
 
 static void test_dynamic_chao_tone_judge(void) {

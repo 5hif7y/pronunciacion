@@ -116,46 +116,103 @@ void dsp_preemphasis(double *x, size_t n, int sample_rate, double from_freq_hz) 
     }
 }
 
-/* TODO(biblio): Validar ventaneo multi-taper / promediado temporal de espectros
- * de fricativas y ventanas de analisis de burst con Forrest et al. (1988),
- * Jongman et al. (2000) y Shadle (1991) [docs/textos-adeudados.md #1]. */
+static void dsp_window_hamming(double *x, size_t n) {
+    if (n <= 1) return;
+    for (size_t i = 0; i < n; i++) {
+        double w = 0.54 - 0.46 * cos(2.0 * M_PI * (double)i / (double)(n - 1));
+        x[i] *= w;
+    }
+}
+
+/* Spectral moments M1..M4 + peak_hz + <4kHz/>4kHz energy ratio:
+ * - Follows Jongman, Wayland & Wong (2000) + Shadle (1991):
+ *   40 ms Hamming windows averaged across the central 60% (20%-80%) to exclude
+ *   fricative-vowel transition W4 (which drops M1 by 2-3 kHz) and reduce spectral variance.
+ * - M1..M4 computed on linear power spectrum; peak_hz computed with 98% pre-emphasis (Jongman 2000).
+ * TODO(biblio): Validar momentos espectrales en el burst de oclusivas sordas con
+ * Forrest et al. (1988) [docs/textos-adeudados.md #1]. */
 SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_rate,
                                      double min_hz, double max_hz) {
     SpectralMoments res;
     memset(&res, 0, sizeof(res));
     if (!samples || n < 16 || sample_rate <= 0) return res;
 
-    size_t nfft = next_pow2(n < 256 ? 256 : n);
-    if (nfft > 65536) nfft = 65536;
-    size_t use_n = n < nfft ? n : nfft;
+    /* 40 ms Hamming window (Jongman 2000), or full segment if shorter */
+    size_t win_n = (size_t)round(0.040 * (double)sample_rate);
+    if (win_n > n) win_n = n;
+    if (win_n < 16) win_n = n;
 
-    double *win = (double *)calloc(use_n, sizeof(double));
+    size_t nfft = next_pow2(win_n < 512 ? 512 : win_n);
+    if (nfft > 65536) nfft = 65536;
+    size_t half = nfft / 2;
+
+    double *win = (double *)calloc(win_n, sizeof(double));
+    double *win_pe = (double *)calloc(win_n, sizeof(double));
     DspComplex *fft = (DspComplex *)calloc(nfft, sizeof(DspComplex));
-    if (!win || !fft) {
-        free(win);
-        free(fft);
+    double *avg_pow = (double *)calloc(half + 1, sizeof(double));
+    double *avg_pow_pe = (double *)calloc(half + 1, sizeof(double));
+    if (!win || !win_pe || !fft || !avg_pow || !avg_pow_pe) {
+        free(win); free(win_pe); free(fft); free(avg_pow); free(avg_pow_pe);
         return res;
     }
 
-    double mean = 0.0;
-    for (size_t i = 0; i < use_n; i++) mean += (double)samples[i];
-    mean /= (double)use_n;
-    for (size_t i = 0; i < use_n; i++) win[i] = (double)samples[i] - mean;
-    dsp_window_hann(win, use_n);
-    for (size_t i = 0; i < use_n; i++) {
-        fft[i].re = win[i];
-        fft[i].im = 0.0;
+    /* Central 60% [20%, 80%] window offsets (up to 5 overlapping 40 ms frames) */
+    size_t offsets[5];
+    int n_frames = 0;
+    size_t c_start = (size_t)floor(0.20 * (double)n);
+    size_t c_end   = (size_t)ceil(0.80 * (double)n);
+    if (n <= win_n + 16 || c_end <= c_start) {
+        offsets[0] = (n - win_n) / 2;
+        n_frames = 1;
+    } else {
+        for (int f = 0; f < 5; f++) {
+            double frac = (double)f / 4.0;
+            size_t center = c_start + (size_t)round(frac * (double)(c_end - c_start));
+            size_t off = (center > win_n / 2) ? (center - win_n / 2) : 0;
+            if (off + win_n > n) off = n - win_n;
+            if (n_frames > 0 && off == offsets[n_frames - 1]) continue;
+            offsets[n_frames++] = off;
+        }
     }
-    dsp_fft(fft, nfft, 0);
 
-    size_t half = nfft / 2;
+    for (int f = 0; f < n_frames; f++) {
+        const float *seg = samples + offsets[f];
+        double mean = 0.0;
+        for (size_t i = 0; i < win_n; i++) mean += (double)seg[i];
+        mean /= (double)win_n;
+        for (size_t i = 0; i < win_n; i++) {
+            win[i] = (double)seg[i] - mean;
+            win_pe[i] = win[i];
+        }
+        /* 98% pre-emphasis for spectral peak (Jongman 2000) */
+        for (size_t i = win_n - 1; i >= 1; i--) {
+            win_pe[i] = win_pe[i] - 0.98 * win_pe[i - 1];
+        }
+
+        dsp_window_hamming(win, win_n);
+        memset(fft, 0, nfft * sizeof(DspComplex));
+        for (size_t i = 0; i < win_n; i++) fft[i].re = win[i];
+        dsp_fft(fft, nfft, 0);
+        for (size_t k = 1; k <= half; k++) {
+            avg_pow[k] += fft[k].re * fft[k].re + fft[k].im * fft[k].im;
+        }
+
+        dsp_window_hamming(win_pe, win_n);
+        memset(fft, 0, nfft * sizeof(DspComplex));
+        for (size_t i = 0; i < win_n; i++) fft[i].re = win_pe[i];
+        dsp_fft(fft, nfft, 0);
+        for (size_t k = 1; k <= half; k++) {
+            avg_pow_pe[k] += fft[k].re * fft[k].re + fft[k].im * fft[k].im;
+        }
+    }
+
     double df = (double)sample_rate / (double)nfft;
     if (max_hz <= 0.0 || max_hz > 0.5 * sample_rate) max_hz = 0.5 * sample_rate;
     if (min_hz < 0.0) min_hz = 0.0;
 
     double total_p = 0.0;
     double m1 = 0.0;
-    double max_p = -1.0;
+    double max_p_pe = -1.0;
     double peak_f = 0.0;
     double e_low = 0.0;  /* < 4000 Hz */
     double e_high = 0.0; /* >= 4000 Hz */
@@ -163,11 +220,12 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
     for (size_t k = 1; k <= half; k++) {
         double f = (double)k * df;
         if (f < min_hz || f > max_hz) continue;
-        double p = fft[k].re * fft[k].re + fft[k].im * fft[k].im;
+        double p = avg_pow[k] / (double)n_frames;
+        double p_pe = avg_pow_pe[k] / (double)n_frames;
         total_p += p;
         m1 += f * p;
-        if (p > max_p) {
-            max_p = p;
+        if (p_pe > max_p_pe) {
+            max_p_pe = p_pe;
             peak_f = f;
         }
         if (f < 4000.0) e_low += p;
@@ -189,7 +247,7 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
         for (size_t k = 1; k <= half; k++) {
             double f = (double)k * df;
             if (f < min_hz || f > max_hz) continue;
-            double p = (fft[k].re * fft[k].re + fft[k].im * fft[k].im) / total_p;
+            double p = (avg_pow[k] / (double)n_frames) / total_p;
             double d = f - m1;
             double d2 = d * d;
             m2 += d2 * p;
@@ -207,7 +265,10 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
     }
 
     free(win);
+    free(win_pe);
     free(fft);
+    free(avg_pow);
+    free(avg_pow_pe);
     return res;
 }
 
@@ -416,11 +477,11 @@ static FormantResult extract_formants_frame(const double *buf, size_t win_n, int
         double freq = ang * (double)target_sr / (2.0 * M_PI);
         double bw = -(double)target_sr / M_PI * log(r);
 
-        /* Physical floor F1 >= 150 Hz (vibrating vocal-tract walls, Fant 1960) */
-        if (freq < 140.0 || freq >= (max_formant_hz - 50.0)) continue;
-        /* Physiological bandwidth bounds (Fant 1960): reject spurious poles */
-        double bw_min = (freq < 1500.0) ? 15.0 : 20.0;
-        double bw_max = (freq < 2200.0) ? 380.0 : 500.0;
+        /* Physical floor F1 >= 150 Hz (closed-tract wall resonance F1c ~180 Hz, Stevens 1998 Ec. 3.46) */
+        if (freq < 150.0 || freq >= (max_formant_hz - 50.0)) continue;
+        /* Frequency-dependent physiological bandwidth bounds (Stevens 1998 Table 3.1 & Ec. 3.43; Fant 1960) */
+        double bw_min = (freq < 1000.0) ? 20.0 : ((freq < 2200.0) ? 25.0 : 30.0);
+        double bw_max = (freq < 1000.0) ? 280.0 : ((freq < 2200.0) ? 340.0 : ((freq < 3500.0) ? 420.0 : 550.0));
         if (bw < bw_min || bw > bw_max) continue;
 
         cand_f[cand_n] = freq;
@@ -703,64 +764,102 @@ PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sampl
     return pc;
 }
 
-/* TODO(biblio): Refinar detector de burst y primer pulso glotal con criterios
- * empiricos de Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
+/* Estimate Voice Onset Time (ms) per Lisker & Abramson (1964) & Stevens (1998 Cap. 8):
+ * - Release (t=0) detected via abrupt high-frequency/diff energy jump (>500 Hz) so
+ *   low-frequency pre-voicing buzz (<300 Hz, Spanish /b,d,g/) does not trigger early.
+ * - Detects negative VOT (voicing lead) if clear periodicity precedes release.
+ * - Rejects inaudible edge vibrations via relative RMS gate before voice onset. */
 double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
-    if (!samples || n < (size_t)(sample_rate / 25) || sample_rate <= 0) return -1.0;
+    if (!samples || n < (size_t)(sample_rate / 25) || sample_rate <= 0) return PRON_VOT_NA;
 
     size_t step = (size_t)(sample_rate / 500); /* 2 ms */
     if (step < 8) step = 8;
     size_t n_frames = n / step;
-    if (n_frames < 5) return -1.0;
+    if (n_frames < 5) return PRON_VOT_NA;
 
+    double max_hf = 0.0;
     double max_rms = 0.0;
-    double *rms = (double *)calloc(n_frames, sizeof(double));
-    if (!rms) return -1.0;
+    double *hf_rms = (double *)calloc(n_frames, sizeof(double));
+    double *full_rms = (double *)calloc(n_frames, sizeof(double));
+    if (!hf_rms || !full_rms) {
+        free(hf_rms); free(full_rms);
+        return PRON_VOT_NA;
+    }
 
     for (size_t f = 0; f < n_frames; f++) {
-        double s = 0.0;
+        double s_hf = 0.0, s_full = 0.0;
         for (size_t i = 0; i < step; i++) {
-            double v = (double)samples[f * step + i];
-            s += v * v;
+            size_t idx = f * step + i;
+            double v = (double)samples[idx];
+            double dv = (idx > 0) ? (v - (double)samples[idx - 1]) : 0.0;
+            s_full += v * v;
+            s_hf += dv * dv;
         }
-        rms[f] = sqrt(s / (double)step);
-        if (rms[f] > max_rms) max_rms = rms[f];
+        full_rms[f] = sqrt(s_full / (double)step);
+        hf_rms[f] = sqrt(s_hf / (double)step);
+        if (full_rms[f] > max_rms) max_rms = full_rms[f];
+        if (hf_rms[f] > max_hf) max_hf = hf_rms[f];
     }
 
-    if (max_rms < 1e-5) {
-        free(rms);
-        return -1.0;
+    if (max_hf < 1e-5 || max_rms < 1e-5) {
+        free(hf_rms); free(full_rms);
+        return PRON_VOT_NA;
     }
 
+    /* Release burst: first 2 ms frame with abrupt mid/high-frequency energy (>18% of peak) */
     int burst_frame = -1;
     for (size_t f = 0; f < n_frames; f++) {
-        if (rms[f] > 0.15 * max_rms) {
+        if (hf_rms[f] > 0.18 * max_hf) {
             burst_frame = (int)f;
             break;
         }
     }
-    free(rms);
-    if (burst_frame < 0) return -1.0;
+    if (burst_frame < 0) {
+        free(hf_rms); free(full_rms);
+        return PRON_VOT_NA;
+    }
 
     size_t win = (size_t)(sample_rate / 50); /* 20 ms */
     size_t hop = (size_t)(sample_rate / 200); /* 5 ms */
     size_t burst_sample = (size_t)burst_frame * step;
 
+    /* Check for voicing lead (negative VOT, e.g. Spanish /b,d,g/) before burst */
+    if (burst_sample >= win) {
+        for (size_t pos = 0; pos + win <= burst_sample; pos += hop) {
+            size_t f_idx = pos / step;
+            if (f_idx < n_frames && full_rms[f_idx] > 0.04 * max_rms) {
+                PitchResult pr = dsp_extract_pitch_ac(samples + pos, win, sample_rate, 75.0, 400.0);
+                if (pr.voiced && pr.voicing_strength > 0.50) {
+                    double lead_ms = -((double)(burst_sample - pos) / (double)sample_rate) * 1000.0;
+                    free(hf_rms); free(full_rms);
+                    return lead_ms;
+                }
+            }
+        }
+    }
+
+    /* Positive VOT (voicing lag): scan forward for first audible periodic frame */
     for (size_t pos = burst_sample; pos + win <= n; pos += hop) {
+        size_t f_idx = pos / step;
+        if (f_idx < n_frames && full_rms[f_idx] < 0.08 * max_rms) continue; /* reject edge vibrations */
         PitchResult pr = dsp_extract_pitch_ac(samples + pos, win, sample_rate, 75.0, 450.0);
-        if (pr.voiced && pr.voicing_strength > 0.45) {
+        if (pr.voiced && pr.voicing_strength > 0.42) {
             double vot_sec = (double)(pos - burst_sample) / (double)sample_rate;
+            free(hf_rms); free(full_rms);
             return vot_sec * 1000.0;
         }
     }
-    return -1.0;
+
+    free(hf_rms);
+    free(full_rms);
+    return PRON_VOT_NA;
 }
 
 AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, int sample_rate,
                                      double start_sec, double end_sec, double max_formant_hz) {
     AcousticAnalysis out;
     memset(&out, 0, sizeof(out));
-    out.vot_ms = -1.0;
+    out.vot_ms = PRON_VOT_NA;
     if (!samples || total_frames == 0 || sample_rate <= 0) return out;
 
     if (start_sec < 0.0) start_sec = 0.0;

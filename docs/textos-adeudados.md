@@ -9,18 +9,16 @@ Registro vivo de:
 
 ## 1. Textos de `bibliografia.md` aún no leídos (faltan los PDFs)
 
-### Prioridad ALTA (impacto directo en normas de Mandarín, fricativas y oclusivas)
+### Prioridad ALTA (impacto directo en normas cuantitativas de Mandarín y burst de oclusivas)
 
-- [ ] **Lee, W.-S., & Zee, E. (2003).** *Standard Chinese (Beijing).* Journal of the International Phonetic Association, 33(1), 109–112. DOI: `10.1017/S0025100303001208`.
-  - **Por qué urge:** Es nuestra fuente primaria para verificar y completar las normas de **Chino Mandarín** (vocales `/i, y, ɤ, u, a/` y apicales `/ɹ̩, ɻ̩/`, consonantes aspiradas/no aspiradas y sibilantes `/s, ʂ, ɕ/`) en `src/phonetics.c`, equivalente al Kiel Corpus para alemán.
-- [ ] **Jongman, A., Wayland, R., & Wong, S. (2000).** *Acoustic characteristics of English fricatives.* JASA, 108(3), 1252–1263. DOI: `10.1121/1.1288413`.
-  - **Por qué urge:** Define el protocolo estándar de **momentos espectrales ($M_1\text{–}M_4$)**, amplitud normalizada y transiciones de $F_2$ para clasificar fricativas (base directa de `dsp_spectral_moments` y la evaluación de `/s, ʂ, ɕ, ʃ, ç, x/`).
+- [x] **Lee, W.-S., & Zee, E. (2003).** *Standard Chinese (Beijing).* Journal of the International Phonetic Association, 33(1), 109–112. DOI: `10.1017/S0025100303001208`. *(Leído completo; aporta inventario articulatorio, apicales post-alveolares, diptongación `[ɤ→ʌ]` y glotalización de Tono 3, pero NO incluye tablas numéricas de Hz → se agrega abajo la necesidad de un corpus acústico cuantitativo de Beijing, ej. Svantesson 1986 / Zee & Lee 2001.)*
+- [x] **Jongman, A., Wayland, R., & Wong, S. (2000).** *Acoustic characteristics of English fricatives.* JASA, 108(3), 1252–1263. DOI: `10.1121/1.1288413`. *(Leído completo; integrado en `resumen-bibliografia.md` y en el protocolo Hamming 40 ms + M1–M4 + pico con preénfasis 98%.)*
+- [x] **Lisker, L., & Abramson, A. S. (1964).** *A cross-language study of voicing in initial stops: Acoustical measurements.* Word, 20(3), 384–422. DOI: `10.1080/00437956.1964.11659830`. *(Leído completo; integradas tablas de VOT de español, cantonés, inglés y progresión labial < alveolar < velar + voicing lead.)*
+- [x] **Shadle, C. H. (1991).** *The effect of geometry on source mechanisms of fricative consonants.* Journal of Phonetics, 19(3–4), 409–424. DOI: `10.1016/S0095-4470(19)30332-8`. *(Leído completo; diferenciación física fuente de obstáculo `/s, ʃ/` vs. fuente de pared `/ç, x/` integrada.)*
 - [ ] **Forrest, K., Weismer, G., Milenkovic, P., & Dougall, R. N. (1988).** *Statistical analysis of word-initial voiceless obstruents: Preliminary data.* JASA, 84(1), 115–123. DOI: `10.1121/1.396977`.
   - **Por qué urge:** Introduce el uso de los 4 momentos espectrales en el *burst* de oclusivas sordas `/p, t, k/` (complemento necesario cuando el VOT largo degrada la ecuación de locus de Sussman).
-- [ ] **Lisker, L., & Abramson, A. S. (1964).** *A cross-language study of voicing in initial stops: Acoustical measurements.* Word, 20(3), 384–422. DOI: `10.1080/00437956.1964.11659830`.
-  - **Por qué urge:** Tablas cross-lingüísticas de **VOT** (incluye español, inglés, cantonés y otras lenguas) para calibrar umbrales de `/p, t, k/` (L1 español, VOT corto) vs. `/pʰ, tʰ, kʰ/` (alemán y mandarín, VOT largo).
-- [ ] **Shadle, C. H. (1991).** *The effect of geometry on source mechanisms of fricative consonants.* Journal of Phonetics, 19(3–4), 409–424. DOI: `10.1016/S0095-4470(19)30332-8`.
-  - **Por qué urge:** Relaciona geometría de constricción y obstáculo dental con picos y pendientes espectrales en fricativas; permite dar feedback articulatorio físico para `/s, ʂ, ɕ, ç, x/`.
+- [ ] **Svantesson, J.-O. (1986)** (*Acoustic analysis of Chinese fricatives and affricates*, J. Chinese Linguistics 14, 53–70) y **Zee, E., & Lee, W.-S. (2001)** (*An acoustical analysis of the vowels in Beijing Mandarin*, Proc. Eurospeech 2001, 643–646).
+  - **Por qué urge:** Como Lee & Zee (2003) es cualitativo (sin tablas en Hz), estas son las fuentes cuantitativas primarias para reemplazar las estimaciones provisionales de F1–F3 de `/y, ɤ/` y CoG/pico de `/ʂ, ɕ/` del mandarín en `src/phonetics.c`.
 
 ### Prioridad MEDIA (complementos de referencia y validación)
 
@@ -36,23 +34,22 @@ Registro vivo de:
 
 ---
 
-## 2. Secciones pendientes de libros escaneados que YA están en `refs/biblio/`
+## 2. Secciones de libros escaneados que YA están en `refs/biblio/`
 
-Estos tres libros ya fueron catalogados e inspeccionados en sus fórmulas principales, pero al ser escaneos sin OCR completo quedaron capítulos específicos pendientes de lectura profunda:
+*(Lectura visual completada en todos los capítulos prioritarios de Stevens, Nearey y Chiba & Kajiyama; resultados volcados en [`resumen-bibliografia.md`](file:///home/shifty/DEV/pronunciacion/docs/resumen-bibliografia.md).)*
 
 ### 2.1 Stevens, K. N. (1998/2000) — *Acoustic Phonetics* (`refs/biblio/Acoustic Phonetics (1999 2000) -- Kenneth N. Stevens.pdf`)
-- [ ] **Prioridad ALTA — Cap. 6 (pp. 257–322, PDF pp. 257–322):** Sec. 6.5.3 ($F_2'$ equivalente, pp. 289–290), redondeamiento vocálico (pp. 290–294) y **contraste tenso/laxo** (pp. 294–299, directo para alemán).
-- [ ] **Prioridad ALTA — Cap. 8 (pp. 379–485, PDF pp. 379–485):** Fricativas `/s/` (pp. 398–403), `/ʃ/` (pp. 403–411), africadas (pp. 412–422) y **oclusivas sordas aspiradas / VOT** (pp. 451–465).
-- [ ] **Prioridad ALTA — Cap. 3 (pp. 127–202, PDF pp. 130–204):** Anchos de banda (pp. 153–167), resonancias acopladas de dos tubos (pp. 142–148) y efecto de paredes/glotis en $F_1$.
-- [ ] **Prioridad MEDIA — Cap. 4 (pp. 225–242, PDF pp. 227–244):** **JNDs de frecuencia formántica y $F_0$** (pp. 225–228) y centro de gravedad espectral (pp. 238–241).
-- [ ] **Prioridad MEDIA — Cap. 7 (pp. 323–378) y Cap. 9 (pp. 535–544):** Transiciones de oclusivas no aspiradas y líquida retrofleja `/r/` (referencia para `/ɻ/` mandarín).
+- [x] **Cap. 6 (pp. 289–302):** Sec. 6.6 redondeamiento vocálico ($\Delta F_3 = 600\text{–}900\text{ Hz}$), Sec. 6.7 contraste tenso/laxo y Sec. 6.8 acoplamiento subglótico ($1400\text{–}1800\text{ Hz}$).
+- [x] **Cap. 8 (PDF pp. 398–422 y 451–466):** Fricativas `/s/` y `/ʃ/` (Tablas 8.2–8.3), africada `/tʃ/` (3 fases) y oclusivas sordas aspiradas / VOT + perturbación de $F_0$.
+- [x] **Cap. 3 (PDF pp. 153–169):** Anchos de banda (Tabla 3.1), pérdidas por radiación/paredes/glotis y piso físico $F_{1c} \approx 180\text{–}190\text{ Hz}$.
+- [x] **Cap. 4 (PDF pp. 227–232 y 238–244):** JNDs de frecuencia formántica, duración y orden temporal ($15\text{–}20\text{ ms}$), integración $3.5\text{ Bark}$ y $F_2'$.
+- [ ] **Prioridad BAJA — Cap. 7 (pp. 323–378) y Cap. 9 (pp. 535–544):** Transiciones de oclusivas no aspiradas y líquida retrofleja `/r/` (referencia adicional para `/ɹ̺/` mandarín).
 
 ### 2.2 Nearey, T. M. (1978) — *Phonetic Feature Systems for Vowels* (`refs/biblio/Nearey1978_compressed.pdf`)
-- [ ] **Prioridad ALTA — Sec. 4.3 (pp. 152–163, PDF pp. 164–175):** *Criticism of Constant Ratios* — cuantifica el error residual de `CLIH` (Nearey-2) y `CLIH2` (Nearey-1) ante el escalado no uniforme H/M/niños (directo para decidir si agregar corrección por sexo o factores $k$ de Fant).
-- [ ] **Prioridad MEDIA — Sec. 4.2 (pp. 147–151, PDF pp. 159–163) y Sec. 4.4 (pp. 164–170, PDF pp. 176–182):** ANOVA de dos vías sobre $G_1, G_2$ y transformaciones potencia (*Voc-transformations*).
+- [x] **Sec. 4.2, 4.3 y 4.4 (PDF pp. 159–195):** ANOVA de dos vías sobre $G_1, G_2$, crítica a razones constantes sobre 7 corpus y *Voc-transformations* de Box–Cox (demostración matemática de que `log` puro supera en individuos a correcciones no uniformes).
 
 ### 2.3 Chiba, T., & Kajiyama, M. (1941/1958) — *The Vowel: Its Nature and Structure* (`refs/biblio/chiba_kajiyama_1941_the_vowel.pdf`)
-- [ ] **Prioridad BAJA-MEDIA — Cap. XI Sec. 47–48 (pp. 131–148, PDF pp. 78–87) y Cap. XIII Sec. 57 (pp. 193–216, PDF pp. 110–121):** Derivación de Webster y *Space Pattern Theory* (ya se extrajo lo esencial: Sec. 49 perturbación/umlauts alemanes y Sec. 56 razones $d_m/d_p$ H/M/niños).
+- [x] **Cap. XI Sec. 47–48 (Libro pp. 132, 143–148) y Cap. XIII Sec. 57 (Libro pp. 192–201):** Ecuación de Webster, serie impar $1:3:5:7$, resonancia laríngea fija ($\sim 3200\text{ Hz}$), *Space Pattern Theory*, factor niño/adulto $\approx 1.7$ y límite $F_0 > 400\text{ Hz}$.
 
 ---
 

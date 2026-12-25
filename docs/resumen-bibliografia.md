@@ -1,6 +1,6 @@
 # Resumen Técnico de la Bibliografía Digerida
 
-Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia, algoritmos implementables en C11, advertencias físicas/estadísticas e implicancias directas para [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) y [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c), extraída de los **21 textos distintos** incorporados en `refs/biblio/` (18 leídos completos + 3 libros escaneados inspeccionados en sus capítulos/fórmulas núcleo).
+Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia, algoritmos implementables en C11, advertencias físicas/estadísticas e implicancias directas para [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) y [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c), extraída de los **25 textos distintos** incorporados en `refs/biblio/` (22 papers/monografías leídos completos + los 3 libros clásicos escaneados verificados en todos sus capítulos clave).
 
 ---
 
@@ -8,12 +8,12 @@ Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia
 
 | Grupo | Textos leídos / inspeccionados | Estado |
 |---|---|---|
-| **Acústica física y fuente–filtro** | Fant (1960/1970); Stevens (1998/2000); Chiba & Kajiyama (1941/1958) | Fant completo (328 pp.); Stevens y Chiba & Kajiyama: núcleos verificados (resto en [`textos-adeudados.md`](file:///home/shifty/DEV/pronunciacion/docs/textos-adeudados.md)) |
+| **Acústica física y fuente–filtro** | Fant (1960/1970); Stevens (1998/2000); Chiba & Kajiyama (1941/1958); Shadle (1991) | **Completos en núcleos clave:** Fant completo (328 pp.), Shadle completo, Stevens (Caps. 3, 4, 6 y 8 completos), Chiba & Kajiyama (Caps. XI y XIII completos) |
 | **VTL, perturbación e inversión** | Fitch (1997); Schroeder (1967); Mermelstein (1967); Story (2005) | 4/4 completos |
-| **Normalización y escalas** | Lobanov (1971); Nearey (1978); Traunmüller (1990); Eide & Gish (1996); Wakita (1977); Adank et al. (2004); Barreda & Nearey (2018) | 6/6 papers completos; Nearey (1978) Secs. 3.1 y 4.1 verificadas |
-| **Lenguas L1/L2, tonos y locus** | Chao (1930); Bradlow (1995); Pätzold & Simpson (1997); Strange et al. (1996); Mayr & Escudero (2010); Gao et al. (2020); Sussman et al. (1993) | 7/7 completos |
+| **Normalización y escalas** | Lobanov (1971); Nearey (1978); Traunmüller (1990); Eide & Gish (1996); Wakita (1977); Adank et al. (2004); Barreda & Nearey (2018) | 6/6 papers completos; Nearey (1978) Secs. 3.1 y 4.1–4.4 completas |
+| **Lenguas L1/L2, tonos, fricativas y VOT** | Chao (1930); Bradlow (1995); Pätzold & Simpson (1997); Strange et al. (1996); Mayr & Escudero (2010); Gao et al. (2020); Sussman et al. (1993); Lee & Zee (2003); Jongman et al. (2000); Lisker & Abramson (1964) | 10/10 completos |
 
-*(Nota: se deduplicaron 3 archivos idénticos/variantes presentes en la carpeta: `barreda2018.pdf` = `2018_Barreda_Nearey.pdf`, `uK7p...pdf` = `mermelstein1967.pdf` y `chao1930-original.pdf` = escaneo original de `chao1930.pdf`.)*
+*(Notas: se deduplicaron 3 variantes idénticas en la carpeta: `barreda2018.pdf`, `uK7p...pdf` y `chao1930-original.pdf`. También se descartó `ishimaru1990.pdf` tras verificar que corresponde a una reseña de patente mecánica de centrífuga de laboratorio en JASA 88(4), p. 2050, sin relación con fonética.)*
 
 ---
 
@@ -66,17 +66,40 @@ $$A(i, j) = \frac{\pi}{4}\left(\Omega(i) + \sum_{k=1}^{3} q_k(j)\,\phi_k(i)\righ
   - Eje $\phi_2$ (`[u, ʊ] ↔ [æ]`): $u_2 = (z_1 + z_2)/\sqrt{2}$ (cerrar/proyectar labios y elevar dorso posterior vs. abrir boca).
 - **Límite de ondas planas:** La ecuación de Webster 1D vale por debajo de $\sim 4\text{–}5\text{ kHz}$ (modos transversales arriba de $\sim 5.7\text{ kHz}$).
 
-### 1.5 Acústica de fricativas y oclusivas (Fant 1960, §2.6 y §A.22)
+### 1.5 Acústica de fricativas y oclusivas (Fant 1960, §2.6 y §A.22; Shadle 1991; Jongman et al. 2000; Lisker & Abramson 1964; Stevens 1998 Cap. 3, 4, 6 y 8)
 
-- **Descarga aerodinámica de oclusivas (VOT):** Con glotis abierta (pulmones acoplados, $V \approx 4000\text{ cm}^3$), el tiempo de descarga $T_T = \frac{\rho V}{P_0 A_0}\sqrt{\frac{2 p_0}{\rho}} \approx 130\text{ ms}$ sostiene turbulencia durante **$\sim 50\text{–}70\text{ ms}$** (oclusivas aspiradas `/pʰ tʰ kʰ/` en mandarín y alemán, con $F_1$ sobreamortiguado $B_1 \approx 240\text{ Hz}$ durante la aspiración). Con glotis cerrada ($V \approx 70\text{ cm}^3$), decae en $\sim 5\text{ ms}$.
-- **Espectros de fricativas (más allá del CoG único):**
+- **Anchos de banda y piso físico de $F_1$ (Stevens 1998, Cap. 3, Tabla 3.1 y Ec. 3.46–3.47):**
+  - Resonancia de tracto cerrado por paredes flexibles: $F_{1c} \approx 180\text{ Hz}$ (hombre) a $190\text{ Hz}$ (mujer), $F_1 = \sqrt{(F_1')^2 + F_{1c}^2}$.
+  - Anchos de banda típicos en voz modal (glotis + radiación + paredes + viscosidad/térmica): $B_1 \in [40, 80]\text{ Hz}$, $B_2 \in [50, 100]\text{ Hz}$, $B_3 \in [70, 150]\text{ Hz}$, $B_4 \in [110, 200+]\text{ Hz}$; arriba de $4\text{ kHz}$ la radiación ($B_r \propto f^3$) puede superar $500\text{ Hz}$.
+  - **Acoplamiento subglótico (Stevens Sec. 6.8):** con glotis abierta (laxas/breathy/inicio post-aspiración), los polos traqueales en **$1400\text{–}1800\text{ Hz}$** inducen picos espurios de $4\text{–}8\text{ dB}$ o saltos en $F_2$; el gate de sonoridad en `src/dsp.c` protege contra esto.
+  - **Resonancia laríngea fija (Chiba & Kajiyama Cap. XI Sec. 48):** existe una quinta resonancia casi invariante en $\sim 3200\text{ Hz}$ ($2.8\text{ cm}$ laríngeos); vigilar que `l1_f4` no la confunda con $F_4$.
+- **JNDs perceptuales y $F_2'$ (Stevens 1998, Cap. 4, Sec. 4.2.3–4.2.7):**
+  - JND de $F_1 = 10\text{–}30\text{ Hz}$, $F_2 = 20\text{–}100\text{ Hz}$ ($\sim 0.10\text{–}0.35\text{ Bark}$, confirmando que nuestras DEs de $0.55\text{–}0.85\text{ Bark}$ nunca son sub-perceptuales).
+  - JND de duración: $\Delta T / T \approx 10\%$ para $100\text{–}500\text{ ms}$; umbral de orden temporal: **$15\text{–}20\text{ ms}$** (base perceptual de la frontera VOT corto vs. largo).
+  - Integración auditiva $< 3.5\text{ Bark}$ (Chistovich & Lublinskaya 1979): en `/y, ø/` la caída de $F_3$ ($-600\text{ a }-900\text{ Hz}$ respecto a `/i/`, Stevens Sec. 6.6) colapsa $F_2'$ de $>3\text{ kHz}$ a $\sim 2.0\text{–}2.2\text{ kHz}$.
+- **Mecanismos físicos de fuente en fricativas (Shadle 1991; Stevens Cap. 8):**
+  - **Fuente de obstáculo (`/s, ʃ/`):** chorro perpendicular contra los dientes (dipolo $\propto V^6$, alta amplitud). `/s/` concentra energía $>4\text{ kHz}$ (valle en $4\text{ kHz}$; cavidad anterior $\sim 4.5\text{ kHz}$ H / $5.2\text{–}5.4\text{ kHz}$ M, $+15\text{–}20\%$ en mujeres); `/ʃ/` tiene bandas en $3\text{–}4\text{ kHz}$ (palatal) y $7\text{–}8\text{ kHz}$ con valle en $6\text{ kHz}$ (cavidad sublingual).
+  - **Fuente de pared (`/ç, x/`):** chorro rasante al paladar (fuente distribuida, menor intensidad y espectro más ancho que sibilantes). La diferencia `/ç/` vs `/x/` se controla por la longitud de la cavidad anterior.
+- **Momentos espectrales y protocolo DSP estándar para fricativas (Jongman et al. 2000, Tabla I y Figs. 3–6):**
+  - Ventana **Hamming de 40 ms en el centro del ruido (W2)** — incluir bordes/transición vocálica (W4) desploma $M_1$ en $2000\text{–}3000\text{ Hz}$! Para `peak_hz`, aplicar preénfasis $98\%$ ($\alpha=0.98$).
+  - Valores de referencia en inglés (media global W1..W4 / centro W2):
+    - `/s, z/`: pico **6839 Hz**, $M_1 = 6133\text{ Hz}$ (**~7000 Hz en W2**), $\sigma \approx 1709\text{ Hz}$ ($1265$ en W2), $M_3 = -0.229$ (negativa), $M_4 = +2.36$.
+    - `/ʃ, ʒ/`: pico **3820 Hz**, $M_1 = 4229\text{ Hz}$ (**~4900 Hz en W2**), $\sigma \approx 1838\text{ Hz}$, $M_3 = +0.693$ (fuertemente positiva), $M_4 = +0.42$.
+  - Predictores con mayor tamaño de efecto ($\eta^2$): amplitud normalizada ($0.591$) $>$ **pico espectral ($0.512$)** $>$ amplitud relativa ($0.308$) $>$ varianza $M_2$ ($0.287$) y asimetría $M_3$ (distingue los 4 lugares).
+- **Oclusivas y VOT cross-lingüístico (Lisker & Abramson 1964; Fant 1960; Stevens Cap. 8):**
+  - Distribución universal trimodal: pre-sonorizadas (**$-100\text{ ms}$**), sordas no aspiradas (**$+10\text{ ms}$**, $0\text{–}25\text{ ms}$) y aspiradas (**$+75\text{ ms}$**, $60\text{–}100\text{ ms}$).
+  - **Progresión sistemática por punto de articulación ($\text{labial} < \text{alveolar} < \text{velar}$):**
+    - **Español L1 (Tabla 2):** `/b, d, g/` **$-138, -110, -108\text{ ms}$**; `/p/` **4 ms** (0–15), `/t/` **9 ms** (0–15), `/k/` **29 ms** (15–55).
+    - **Cantonés (Tabla 5):** `/p, t, k/` **9, 14, 34 ms** (hasta 55 en `/k/`); `/pʰ, tʰ, kʰ/` **77, 75, 87 ms** (rango 35–115; comprimido a 50–85 en oración).
+    - **Inglés (Tabla 6):** `/p, t, k/` **58, 70, 80 ms** (comprimido a 28, 39, 43 en oración).
+  - **Perturbación de $F_0$ post-oclusiva (Stevens Sec. 8.4):** las oclusivas sordas elevan $F_0$ en $+10\text{–}15\%$ al inicio de la vocal, lo que valida muestrear el contorno tonal en $10\%\text{–}90\%$ del segmento. En aspiradas, la transición de $F_2$ ocurre *durante* la aspiración, limitando las ecuaciones de locus post-VOT.
 
-| Clase | Pico principal de ruido | Corte / ceros distintivos |
+| Clase | Pico principal de ruido | Corte / ceros / skewness distintivos |
 |---|---|---|
-| Dental/alveolar `[s]` | $6000\text{–}9000\text{ Hz}$ ($\lambda/2$ canal frontal) | Corte pasa-altos en $2.5\text{–}3.5\text{ kHz}$ (cero $\lambda/4$); redondeamiento labial lo baja hasta $3.5\text{ kHz}$ |
-| Retrofleja `[ʂ]` | $F_3 \approx 1650\text{–}1900\text{ Hz}$ (ruso; $\sim 2.0\text{–}3.4\text{ kHz}$ mandarín) | Cero bajo ($\sim 950\text{ Hz}$) |
+| Dental/alveolar `[s]` | $6000\text{–}9000\text{ Hz}$ (Jongman: $6839\text{ Hz}$) | Valle $4\text{ kHz}$ (Shadle); $M_3 < 0$ ($\approx -0.23$); $+10\text{–}20\text{ dB}$ sobre vocal en $F_5$ |
+| Post-alveolar / retrofleja `[ʂ / ʃ]` | $2500\text{–}3800\text{ Hz}$ (Jongman `/ʃ/`: $3820\text{ Hz}$) | Dos bandas $3\text{–}4$ y $7\text{–}8\text{ kHz}$, valle $6\text{ kHz}$; $M_3 > 0$ ($\approx +0.69$) |
 | Alveolo-palatal `[ɕ]` | Doble pico $F_3$ ($2.4\text{–}2.7\text{ kHz}$) + $F_4$ ($3.0\text{–}3.3\text{ kHz}$) | Espectro plano $1.5\text{–}8.0\text{ kHz}$ |
-| Velar `[x]` | Pico único en $F_2$ ($1.2\text{–}1.4\text{ kHz}$) | Ceros en $1.8\text{–}2.0\text{ kHz}$ y $4.0\text{–}4.2\text{ kHz}$ |
+| Palatal `[ç]` / Velar `[x]` | Pared distribuida: `[x]` pico $F_2$ ($1.2\text{–}1.4\text{ kHz}$) | Menor amplitud y mayor ancho espectral que sibilantes de obstáculo (Shadle 1991) |
 
 ---
 
@@ -107,7 +130,7 @@ $$A(i, j) = \frac{\pi}{4}\left(\Omega(i) + \sum_{k=1}^{3} q_k(j)\,\phi_k(i)\righ
 | **Escalas puras (Bark/Mel/ERB)** | $z = f_{\text{aud}}(F)$ | $80\text{–}82\%$ (Adank; retiene $80\%$ variación de género) | **No normalizan anatomía solas.** Útiles *después* de proyectar con Nearey-2 para medir distancias perceptuales. |
 | **Syrdal & Gopal ($B_1-B_0, B_3-B_2$)** | Diferencias en Bark | $69\text{–}70\%$ (Adank) | Solo como **chequeo diagnóstico auxiliar** (umbrales de Stevens p. 288: $B_1-B_0 \le 3\text{ Bark}$ altas; $B_3-B_2 \le 3\text{ Bark}$ anteriores). |
 
-- **Regla de oro (Adank 2004; Barreda & Nearey 2018):** **Nunca incluir $F_0$** en el factor de escala de formantes (el $F_0$ depende de la laringe, no de la VTL). Nuestra implementación actual en `src/phonetics.c` ya cumple esto y equivale exactamente al estimador OLS libre de sesgo de inventario de Barreda & Nearey (2018):
+- **Regla de oro (Adank 2004; Barreda & Nearey 2018; Nearey 1978 Sec. 4.2–4.4):** **Nunca incluir $F_0$** en el factor de escala de formantes (el $F_0$ depende de la laringe, no de la VTL), y **NO añadir correcciones no uniformes por sexo ni transformaciones *voc* de Box–Cox**: Nearey (Sec. 4.4, Tablas 4.4.1–4.4.4) demuestra sobre 7 corpus que `log` puro ya alcanza $R = 0.9856$ ($F_1$) y $0.9917$ ($F_2$), el test de Anscombe–Tukey no muestra no-aditividad removible significativa en $\log$, y las correcciones no uniformes ajustadas a medias H/M ($b = -0.4$) **invierten el signo y empeoran el ajuste en hablantes individuales** ($b_{\text{opt}} = +0.8\text{ a }+1.2$). Además, Chiba & Kajiyama (Cap. XIII Sec. 57) acotan físicamente la razón de escala niño/adulto en $\sim 1.7$ (rango de sanidad $\alpha \in [0.80, 1.75]$) y advierten que $F_0 > 400\text{ Hz}$ degrada la identificación vocálica por submuestreo armónico. Nuestra implementación actual en `src/phonetics.c` equivale exactamente al estimador OLS libre de sesgo de inventario de Barreda & Nearey (2018):
   $$\hat{\psi}_s = \frac{1}{|O|}\sum_{(v,k) \in O} \left(\ln F_{vk}^{\text{user}} - \ln F_{vk}^{\text{ref,L1}}\right), \qquad \alpha_s = \exp(\hat{\psi}_s)$$
 - **Piso empírico de variabilidad intra-hablante (Barreda & Nearey 2018, Apéndice):**
   $$\sigma_{\text{rep}}(F) = 0.423 \cdot F^{0.662}\text{ Hz}$$
@@ -161,8 +184,12 @@ $$z = \frac{26.81\,f}{1960 + f} - 0.53 \iff f = 1960\,\frac{z + 0.53}{26.28 - z}
   - 11/14 vocales alemanas cambian su asimilación perceptual según el contexto (hasta $-47\%$ en `/ɪ/` en `[g-k]` vs `[b-p]`). **Calibrar y evaluar inicialmente en contextos bilabiales/alveolares (`/bVt/`, `/dVt/`)** antes de pasar a velares (`/gVk/`).
   - La mera inmersión sin entrenamiento explícito no mejora las vocales redondeadas (Mayr & Escudero: principiantes 50% vs avanzados 59%, n.s. $p=0.514$). Usar el espacio L1 real del usuario para detectar qué vocales L2 caen en escenario *New* (asimilación de categoría única) y focalizar el feedback.
 
-### 3.3 Escala tonal continua de Chao (Chao 1930)
+### 3.3 Escala tonal continua de Chao (Chao 1930) y fonética del Mandarín de Beijing (Lee & Zee 2003)
 
+- **Hallazgos articulatorios de Lee & Zee (2003, JIPA 33(1), 109–112):** *(Nota: no publica tablas numéricas de Hz; sigue pendiente un corpus acústico cuantitativo de Beijing para F1–F3 y CoG).*
+  - La serie tradicionalmente llamada "retrofleja" (`sh, zh, ch, r`) en hablantes jóvenes de Beijing es en realidad **apical post-alveolar** (`[ʃ̺, tʃ̺, tʃ̺ʰ, ɹ̺]`), sin curvatura retrofleja extrema.
+  - `[ɤ]` ocurre solo en sílaba abierta y está **ligeramente diptongada (`[ɤ → ʌ]`)**.
+  - **Tono 3 `[214]`** en monosílabos suele realizarse como `[21]` o **`[21] + pausa glotal + [14]`**, validando tolerar frames sordos intermedios en el contorno $F_0(\tau)$.
 - Divide el rango ordinario de habla $[F_{0,\min}, F_{0,\max}]$ (excluyendo extremos emocionales; en práctica percentiles $P_5$ y $P_{95}$) en 4 intervalos iguales (5 niveles $1\text{–}5$):
   $$T(f) = 1 + 4 \cdot \frac{\ln(f / F_{0,\min})}{\ln(F_{0,\max} / F_{0,\min})}, \qquad T \in [1, 5]$$
 - **Referencia pedagógica de Chao:** $2\text{ semitonos}$ por paso ($8\text{ semitonos}$ totales $\implies F_{0,\max}/F_{0,\min} = 2^{8/12} \approx 1.587$). Usar $8\text{ st}$ como piso de rango operativo si la calibración L1 en vocales aisladas arroja un rango demasiado plano.

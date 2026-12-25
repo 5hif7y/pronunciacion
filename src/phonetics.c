@@ -14,14 +14,15 @@ static const double REF_ES_F2[5] = {2147.0, 1814.0, 1353.0, 1019.0,  992.0 };
 static const double REF_ES_F3[5] = {2950.0, 2550.0, 2500.0, 2450.0, 2350.0 };
 static const double REF_ES_F4[5] = {3700.0, 3550.0, 3500.0, 3450.0, 3400.0 };
 
-/* TODO(biblio): Validar CoG de referencia de /s/ alveolar española y desviacion estandar con
- * Jongman et al. (2000) y Shadle (1991) [docs/textos-adeudados.md #1]. */
+/* CoG reference for alveolar /s/ verified against Jongman et al. (2000) (M1=6133 global, ~7000 W2, peak=6839 Hz) */
 static const double REF_ES_S_COG = 6500.0;
 
 /* Built-in Mandarin Chinese L2 targets
- * TODO(biblio): Reemplazar estimaciones provisionales de vocales (/y/, /ɤ/) y fricativas (/ʂ/, /ɕ/)
- * del mandarin con normas empiricas de Lee & Zee (2003, JIPA) y Svantesson (1986) [docs/textos-adeudados.md #1].
- * TODO(biblio): Validar rangos de VOT del mandarin con Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
+ * Articulation & tones verified with Lee & Zee (2003, JIPA) and Chao (1930).
+ * VOT ranges validated with Lisker & Abramson (1964, Table 5 Cantonese & Fig. 8 trimodal norms).
+ * TODO(biblio): Lee & Zee (2003) es cualitativo (sin tablas en Hz). Reemplazar estimaciones
+ * provisionales de F1..F3 (/y/, /ɤ/) y CoG/pico (/ʂ/, /ɕ/) con corpus cuantitativo de Beijing:
+ * Svantesson (1986) y Zee & Lee (2001) [docs/textos-adeudados.md #1]. */
 static const L2TargetNorm MANDARIN_TARGETS[] = {
     {
         .ipa = "y", .label = "Mandarin /y/ (u con dieresis: nu, xu)", .example = "nǚ / xū",
@@ -31,14 +32,14 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
         .f3_weight = 0.90, .is_front_rounded = 1
     },
     {
-        .ipa = "ɤ", .label = "Mandarin /ɤ/ (e posterior: he, ge)", .example = "hē / gē",
+        .ipa = "ɤ", .label = "Mandarin /ɤ/ (e posterior [ɤ->ʌ]: he, ge)", .example = "hē / gē",
         .lang = LANG_MANDARIN, .pclass = PHONEME_VOWEL,
         .ref_f1 = 490.0, .ref_f2 = 1180.0, .ref_f3 = 2500.0,
         .sd_f1_bark = 0.70, .sd_f2_bark = 0.85, .sd_f3_bark = 0.90,
         .f3_weight = 0.35, .is_front_rounded = 0
     },
     {
-        .ipa = "ʂ", .label = "Mandarin /ʂ/ (sh retrofleja)", .example = "shī / shān",
+        .ipa = "ʂ", .label = "Mandarin /ʂ/ (sh apical post-alveolar)", .example = "shī / shān",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
         .ref_cog_hz = 3400.0, .cog_tol_hz = 750.0, .ref_peak_hz = 2500.0
     },
@@ -82,9 +83,10 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
 /* Built-in German L2 targets:
  * 16 monophthongs + 3 diphthongs verified from Kiel Corpus (Patzold & Simpson 1997, Table 2a male medians)
  * + tense/lax bimodal duration contrasts from Gao et al. (2020) (DR = 2.13..2.45; /a:-a/ duration-dominated).
+ * Fricative source physics (/ç, x/ wall sources) verified with Shadle (1991); VOT with Lisker & Abramson (1964).
  * Note: F2(o:) = 907 Hz < F2(u:) = 961 Hz and /ə/ is close (F1 = 370 Hz) per Patzold & Simpson (1997).
- * TODO(biblio): Validar CoG y momentos espectrales de /ç/ y /x/ alemanas con Jongman et al. (2000)
- * y Shadle (1991), y VOT aspirado del aleman con Lisker & Abramson (1964) [docs/textos-adeudados.md #1]. */
+ * TODO(biblio): Validar momentos M1..M4 especificos de /ç/ y /x/ en corpus aleman (Jongman 2000 cubre solo ingles)
+ * con Badin (1989) o corpus de fricativas alemanas [docs/textos-adeudados.md #3]. */
 static const L2TargetNorm GERMAN_TARGETS[] = {
     {
         .ipa = "yː", .label = "Aleman /yː/ (ü tensa larga)", .example = "müde / fühlen",
@@ -369,7 +371,8 @@ void phon_profile_recompute(SpeakerProfile *p) {
             if (p->l1_f2[i] > 100.0) { log_sum += log(p->l1_f2[i] / REF_ES_F2[i]); log_n++; }
             if (p->l1_f3[i] > 500.0) { log_sum += log(p->l1_f3[i] / REF_ES_F3[i]); log_n++; }
 
-            int has_f4 = (p->l1_f4[i] > p->l1_f3[i] + 200.0 && p->l1_f4[i] < 5500.0);
+            /* Reject laryngeal tube resonance (~3200 Hz, Chiba & Kajiyama Cap. XI Sec. 48) masquerading as F4 */
+            int has_f4 = (p->l1_f4[i] > p->l1_f3[i] + 250.0 && p->l1_f4[i] > 3250.0 && p->l1_f4[i] < 5500.0);
             if (p->l1_f3[i] > p->l1_f2[i] && p->l1_f2[i] > p->l1_f1[i]) {
                 double df = has_f4
                                 ? ((p->l1_f4[i] - p->l1_f1[i]) / 3.0)
@@ -389,6 +392,9 @@ void phon_profile_recompute(SpeakerProfile *p) {
     }
 
     p->alpha_nearey = (log_n > 0) ? exp(log_sum / (double)log_n) : 1.0;
+    /* Physical sanity bounds from Chiba & Kajiyama (Cap. XIII Sec. 57: child/adult ratio ~1.7) */
+    if (p->alpha_nearey < 0.75) p->alpha_nearey = 0.75;
+    if (p->alpha_nearey > 1.75) p->alpha_nearey = 1.75;
     p->formant_disp_hz = (disp_n > 0) ? (disp_sum / (double)disp_n) : 1000.0;
     p->vtl_cm = (ls_den > 100.0) ? ((35300.0 / 4.0) * (ls_num / ls_den)) : 17.5;
 
@@ -672,53 +678,86 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                      dm);
         }
     } else if (target->pclass == PHONEME_FRICATIVE) {
+        /* Combine CoG (M1) + spectral peak (eta^2=0.512, Jongman 2000) scaled by speaker sibilant ratio */
         res.pred_cog_hz = target->ref_cog_hz * profile->beta_sibilant;
-        double diff = obs->moments.cog - res.pred_cog_hz;
-        double z = fabs(diff) / (target->cog_tol_hz > 100.0 ? target->cog_tol_hz : 800.0);
+        double tol = (target->cog_tol_hz > 100.0) ? target->cog_tol_hz : 800.0;
+        double diff_cog = obs->moments.cog - res.pred_cog_hz;
+        double z_cog = fabs(diff_cog) / tol;
+
+        double z = z_cog;
+        if (target->ref_peak_hz > 500.0 && obs->moments.peak_hz > 300.0) {
+            double pred_peak = target->ref_peak_hz * profile->beta_sibilant;
+            double z_peak = fabs(obs->moments.peak_hz - pred_peak) / (tol * 1.2);
+            z = sqrt(0.65 * z_cog * z_cog + 0.35 * z_peak * z_peak);
+        }
+
         res.mahalanobis_dist = z;
         res.score_0_100 = 100.0 * exp(-0.4 * z * z);
         res.pass = (z <= 1.3);
 
+        /* Differentiate obstacle sibilants (/s, ʂ, ɕ/) vs palatal/velar wall sources (/ç, x/) (Shadle 1991) */
+        int is_wall = (strcmp(target->ipa, "ç") == 0 || strcmp(target->ipa, "x") == 0);
+
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, E<4k/>4k=%.1f dB.",
-                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz,
-                     obs->moments.energy_ratio_low_high);
-        } else if (diff > 0.0) {
+                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, M3=%.2f.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz, obs->moments.skewness);
+        } else if (diff_cog > 0.0) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "CoG agudo (%.0f vs %.0f Hz, pico %.0f Hz): retrae el punto de constriccion.",
-                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz);
+                     is_wall
+                         ? "CoG agudo (%.0f vs %.0f Hz): retrasa la constriccion en el paladar/velo (fuente de pared)."
+                         : "CoG agudo (%.0f vs %.0f Hz): retrasa la punta lingual detras de los alveolos.",
+                     obs->moments.cog, res.pred_cog_hz);
         } else {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "CoG grave (%.0f vs %.0f Hz, pico %.0f Hz): adelanta la lengua hacia paladar/alveolos.",
-                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz);
+                     is_wall
+                         ? "CoG grave (%.0f vs %.0f Hz): adelanta el dorso hacia el paladar duro."
+                         : "CoG grave (%.0f vs %.0f Hz): adelanta la constriccion y dirige el chorro hacia los dientes.",
+                     obs->moments.cog, res.pred_cog_hz);
         }
     } else if (target->pclass == PHONEME_STOP) {
-        if (obs->vot_ms < 0.0) {
+        if (obs->vot_ms <= (PRON_VOT_NA + 10.0)) {
             res.mahalanobis_dist = 5.0;
             res.score_0_100 = 0.0;
             snprintf(res.feedback, sizeof(res.feedback),
                      "No se detecto VOT claro. Selecciona desde la explosion hasta la vocal.");
+        } else if (obs->vot_ms < -5.0) {
+            /* Pre-voicing (voicing lead, typical Spanish /b,d,g/ transfer, Lisker & Abramson 1964 Table 2) */
+            res.mahalanobis_dist = 2.5 + fabs(obs->vot_ms) / 60.0;
+            res.score_0_100 = 100.0 * exp(-0.3 * res.mahalanobis_dist * res.mahalanobis_dist);
+            res.pass = 0;
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "Pre-sonorizacion detectada (VOT=%.1f ms): evita vibrar las cuerdas antes de soltar la oclusion.",
+                     obs->vot_ms);
         } else {
-            const char *place = classify_stop_locus(obs->f2_onset_hz, obs->formants.freq[1], profile->alpha_nearey);
+            /* Stevens (1998 p. 465): in aspirated stops F2 transition happens during aspiration,
+             * so post-VOT locus classification is only reliable for unaspirated stops. */
+            int is_aspirated = (target->vot_min_ms >= 40.0);
+            const char *place = is_aspirated ? "" : classify_stop_locus(obs->f2_onset_hz, obs->formants.freq[1], profile->alpha_nearey);
             char locus_tag[64] = "";
             if (place[0] != '\0') {
                 snprintf(locus_tag, sizeof(locus_tag), " | Locus F2=%.0f Hz (%s)", obs->f2_onset_hz, place);
             }
 
-            double mid = 0.5 * (target->vot_min_ms + target->vot_max_ms);
-            double half = 0.5 * (target->vot_max_ms - target->vot_min_ms);
-            if (obs->vot_ms >= target->vot_min_ms && obs->vot_ms <= target->vot_max_ms) {
+            /* Lisker & Abramson (1964): velars (/k/) have systematically longer VOT (up to ~45-55 ms unaspirated) */
+            double eff_max = target->vot_max_ms;
+            if (!is_aspirated && strcmp(place, "velar") == 0 && eff_max < 45.0) {
+                eff_max = 45.0;
+            }
+
+            double mid = 0.5 * (target->vot_min_ms + eff_max);
+            double half = 0.5 * (eff_max - target->vot_min_ms);
+            if (obs->vot_ms >= target->vot_min_ms && obs->vot_ms <= eff_max) {
                 res.mahalanobis_dist = fabs(obs->vot_ms - mid) / (half > 5.0 ? half : 15.0);
                 res.score_0_100 = 95.0;
                 res.pass = 1;
                 snprintf(res.feedback, sizeof(res.feedback),
                          "VOT correcto (%.1f ms, rango %.0f-%.0f ms)%s.",
-                         obs->vot_ms, target->vot_min_ms, target->vot_max_ms, locus_tag);
+                         obs->vot_ms, target->vot_min_ms, eff_max, locus_tag);
             } else {
                 double err = (obs->vot_ms < target->vot_min_ms)
                                  ? (target->vot_min_ms - obs->vot_ms)
-                                 : (obs->vot_ms - target->vot_max_ms);
+                                 : (obs->vot_ms - eff_max);
                 res.mahalanobis_dist = 1.0 + err / 20.0;
                 res.score_0_100 = 100.0 * exp(-0.3 * res.mahalanobis_dist * res.mahalanobis_dist);
                 res.pass = 0;
