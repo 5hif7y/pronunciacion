@@ -157,7 +157,7 @@ int synth_target_reference(const SpeakerProfile *profile,
             f3_s = target->ref_f3 * alpha;
             f1_e = target->ref_f1_end * alpha;
             f2_e = target->ref_f2_end * alpha;
-            f3_e = target->ref_f3 * alpha;
+            f3_e = (target->ref_f3_end > 500.0 ? target->ref_f3_end : target->ref_f3) * alpha;
         } else {
             f1_s = f1_e = target->ref_f1 * alpha;
             f2_s = f2_e = target->ref_f2 * alpha;

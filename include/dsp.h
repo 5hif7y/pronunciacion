@@ -105,6 +105,26 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate);
 int dsp_find_active_segment(const float *samples, size_t n, int sample_rate,
                             double *out_start_sec, double *out_end_sec);
 
+/* Detect multiple speech islands (words/phrases) via adaptive RMS VAD.
+ * Returns number of islands written (up to max_islands). */
+int dsp_find_speech_islands(const float *samples, size_t n, int sample_rate,
+                            double *starts_sec, double *ends_sec, int max_islands);
+
+/* Wideband STFT spectrogram (Praat-style 8 ms Gaussian/Hamming window, pre-emphasized) */
+typedef struct {
+    int n_cols;
+    int n_bins;
+    double start_sec;
+    double end_sec;
+    double max_freq_hz;
+    float *mag_db; /* [n_cols * n_bins], normalized to [0..1] over 55 dB dynamic range */
+} Spectrogram;
+
+int dsp_compute_spectrogram(const float *samples, size_t total_frames, int sample_rate,
+                            double start_sec, double end_sec, double max_freq_hz,
+                            int n_cols, Spectrogram *out);
+void dsp_spectrogram_free(Spectrogram *s);
+
 /* Full acoustic analysis on a segment [start_sec, end_sec] */
 AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, int sample_rate,
                                      double start_sec, double end_sec, double max_formant_hz);

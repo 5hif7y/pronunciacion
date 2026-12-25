@@ -169,7 +169,7 @@ static void test_l1_to_l2_calibration_and_judge(void) {
     assert(phon_get_target_count(LANG_GERMAN) == 22);
 
     /* Test negative VOT (Spanish pre-voicing / voicing lead, Lisker & Abramson 1964) */
-    const L2TargetNorm *zh_p = phon_get_target(LANG_MANDARIN, 7); /* unaspirated /p,t,k/ */
+    const L2TargetNorm *zh_p = phon_get_target(LANG_MANDARIN, 8); /* unaspirated /p,t,k/ */
     assert(strcmp(zh_p->ipa, "p") == 0);
     memset(&obs, 0, sizeof(obs));
     obs.vot_ms = -95.0;
@@ -195,8 +195,8 @@ static void test_dynamic_chao_tone_judge(void) {
     AcousticAnalysis a = dsp_analyze_segment(sig, n, sr, 0.0, 0.3, 5000.0);
     assert(a.pitch_contour.count_voiced >= 7);
 
-    const L2TargetNorm *t2 = phon_get_target(LANG_MANDARIN, 9);  /* Tono 2 [35] */
-    const L2TargetNorm *t4 = phon_get_target(LANG_MANDARIN, 11); /* Tono 4 [51] */
+    const L2TargetNorm *t2 = phon_get_target(LANG_MANDARIN, 10); /* Tono 2 [35] */
+    const L2TargetNorm *t4 = phon_get_target(LANG_MANDARIN, 12); /* Tono 4 [51] */
     assert(strcmp(t2->ipa, "35") == 0);
     assert(strcmp(t4->ipa, "51") == 0);
 
@@ -337,7 +337,7 @@ static void test_boersma_hillenbrand_and_klatt(void) {
     assert(jr_y.pass == 1 && jr_y.score_0_100 > 80.0);
     audio_free(&buf);
 
-    const L2TargetNorm *zh_t2 = phon_get_target(LANG_MANDARIN, 9);
+    const L2TargetNorm *zh_t2 = phon_get_target(LANG_MANDARIN, 10);
     assert(synth_target_reference(&prof, zh_t2, sr, &buf) == 0);
     AcousticAnalysis a_t2 = dsp_analyze_segment(buf.samples, buf.num_frames, sr, 0.03, buf.duration - 0.03, 5000.0);
     JudgeResult jr_t2 = phon_judge_production(&prof, zh_t2, &a_t2);
@@ -355,6 +355,33 @@ static void test_boersma_hillenbrand_and_klatt(void) {
     assert(mb.cog > 18.0 && mb.cog < 21.0);
     assert(fabs(mburst.cog - 6000.0) < 100.0);
     free(sib);
+
+    /* 5. STFT Spectrogram & Multi-island VAD test */
+    float *two_words = (float *)calloc(32000, sizeof(float)); /* 2.0 s */
+    for (size_t i = 3200; i < 9600; i++)  two_words[i] = sinf((float)(2.0 * M_PI * 2000.0 * (double)i / (double)sr));
+    for (size_t i = 19200; i < 25600; i++) two_words[i] = sinf((float)(2.0 * M_PI * 2000.0 * (double)i / (double)sr));
+    double is_s[8], is_e[8];
+    int n_is = dsp_find_speech_islands(two_words, 32000, sr, is_s, is_e, 8);
+    printf("       Multi-island VAD found %d islands: [%.2f..%.2f], [%.2f..%.2f]\n",
+           n_is, is_s[0], is_e[0], is_s[1], is_e[1]);
+    assert(n_is == 2);
+
+    Spectrogram sp;
+    memset(&sp, 0, sizeof(sp));
+    assert(dsp_compute_spectrogram(two_words, 32000, sr, 0.2, 0.6, 5000.0, 64, &sp) == 0);
+    assert(sp.n_cols == 64 && sp.n_bins > 32);
+    /* Peak bin in middle column should be near 2000 Hz (2000/5000 * n_bins) */
+    int mid_col = 32, best_b = 0;
+    float best_v = -1.0f;
+    for (int b = 0; b < sp.n_bins; b++) {
+        float v = sp.mag_db[(size_t)mid_col * (size_t)sp.n_bins + (size_t)b];
+        if (v > best_v) { best_v = v; best_b = b; }
+    }
+    double peak_f = ((double)best_b / (double)(sp.n_bins - 1)) * sp.max_freq_hz;
+    printf("       Spectrogram peak on 2000 Hz tone = %.0f Hz\n", peak_f);
+    assert(fabs(peak_f - 2000.0) < 120.0);
+    dsp_spectrogram_free(&sp);
+    free(two_words);
 }
 
 int main(void) {

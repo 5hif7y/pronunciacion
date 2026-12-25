@@ -1271,6 +1271,155 @@ int dsp_find_active_segment(const float *samples, size_t n, int sample_rate,
     return 1;
 }
 
+int dsp_find_speech_islands(const float *samples, size_t n, int sample_rate,
+                            double *starts_sec, double *ends_sec, int max_islands) {
+    if (!samples || n < 64 || sample_rate <= 0 || !starts_sec || !ends_sec || max_islands <= 0) return 0;
+
+    size_t step = (size_t)(sample_rate / 100); /* 10 ms */
+    if (step < 16) step = 16;
+    size_t n_frames = n / step;
+    if (n_frames < 3) return 0;
+
+    double *rms = (double *)calloc(n_frames, sizeof(double));
+    double *sm = (double *)calloc(n_frames, sizeof(double));
+    if (!rms || !sm) { free(rms); free(sm); return 0; }
+
+    double max_rms = 0.0, min_rms = 1e9;
+    for (size_t f = 0; f < n_frames; f++) {
+        double s = 0.0;
+        for (size_t i = 0; i < step; i++) {
+            double v = (double)samples[f * step + i];
+            s += v * v;
+        }
+        rms[f] = sqrt(s / (double)step);
+        if (rms[f] > max_rms) max_rms = rms[f];
+        if (rms[f] < min_rms) min_rms = rms[f];
+    }
+    if (max_rms < 1e-4) { free(rms); free(sm); return 0; }
+
+    for (size_t f = 0; f < n_frames; f++) {
+        double acc = rms[f];
+        int cnt = 1;
+        if (f > 0) { acc += rms[f - 1]; cnt++; }
+        if (f + 1 < n_frames) { acc += rms[f + 1]; cnt++; }
+        sm[f] = acc / (double)cnt;
+    }
+
+    double thresh = min_rms + 0.14 * (max_rms - min_rms);
+    if (thresh < 0.07 * max_rms) thresh = 0.07 * max_rms;
+
+    double dur = (double)n / (double)sample_rate;
+    int count = 0;
+    size_t f = 0;
+    while (f < n_frames && count < max_islands) {
+        if (sm[f] < thresh) { f++; continue; }
+        size_t s = f, e = f, gap = 0;
+        while (f < n_frames) {
+            if (sm[f] >= thresh) { e = f + 1; gap = 0; }
+            else { gap++; if (gap > 6) break; /* > 60 ms pause splits islands */ }
+            f++;
+        }
+        double ts = (double)(s * step) / (double)sample_rate - 0.015;
+        double te = (double)(e * step) / (double)sample_rate + 0.015;
+        if (ts < 0.0) ts = 0.0;
+        if (te > dur) te = dur;
+        if (te - ts >= 0.04) {
+            starts_sec[count] = ts;
+            ends_sec[count] = te;
+            count++;
+        }
+    }
+
+    free(rms);
+    free(sm);
+    return count;
+}
+
+void dsp_spectrogram_free(Spectrogram *s) {
+    if (!s) return;
+    free(s->mag_db);
+    memset(s, 0, sizeof(*s));
+}
+
+int dsp_compute_spectrogram(const float *samples, size_t total_frames, int sample_rate,
+                            double start_sec, double end_sec, double max_freq_hz,
+                            int n_cols, Spectrogram *out) {
+    if (!samples || total_frames < 64 || sample_rate <= 0 || !out || n_cols < 8) return -1;
+    dsp_spectrogram_free(out);
+
+    double dur = (double)total_frames / (double)sample_rate;
+    if (start_sec < 0.0) start_sec = 0.0;
+    if (end_sec > dur) end_sec = dur;
+    if (end_sec <= start_sec + 1e-4) return -1;
+    if (max_freq_hz <= 500.0 || max_freq_hz > 0.5 * (double)sample_rate)
+        max_freq_hz = 0.5 * (double)sample_rate;
+
+    /* Praat-style wideband spectrogram: 8 ms Gaussian window resolves formants & glottal pulses */
+    size_t win_n = (size_t)round(0.008 * (double)sample_rate);
+    if (win_n < 32) win_n = 32;
+    size_t nfft = next_pow2(win_n < 512 ? 512 : win_n);
+    if (nfft > 2048) nfft = 2048;
+
+    double df = (double)sample_rate / (double)nfft;
+    int n_bins = (int)floor(max_freq_hz / df) + 1;
+    if (n_bins > (int)(nfft / 2)) n_bins = (int)(nfft / 2);
+    if (n_bins < 8) return -1;
+
+    float *mag = (float *)calloc((size_t)n_cols * (size_t)n_bins, sizeof(float));
+    double *win = (double *)malloc(win_n * sizeof(double));
+    DspComplex *fft = (DspComplex *)calloc(nfft, sizeof(DspComplex));
+    if (!mag || !win || !fft) {
+        free(mag); free(win); free(fft);
+        return -1;
+    }
+
+    double max_db = -120.0;
+    for (int col = 0; col < n_cols; col++) {
+        double t = start_sec + ((double)col + 0.5) / (double)n_cols * (end_sec - start_sec);
+        long center = (long)round(t * (double)sample_rate);
+        long off = center - (long)(win_n / 2);
+        for (size_t i = 0; i < win_n; i++) {
+            long idx = off + (long)i;
+            win[i] = (idx >= 0 && (size_t)idx < total_frames) ? (double)samples[idx] : 0.0;
+        }
+        dsp_preemphasis(win, win_n, sample_rate, 50.0);
+        dsp_window_gaussian(win, win_n, exp(-12.0));
+
+        memset(fft, 0, nfft * sizeof(DspComplex));
+        for (size_t i = 0; i < win_n; i++) fft[i].re = win[i];
+        dsp_fft(fft, nfft, 0);
+
+        for (int b = 0; b < n_bins; b++) {
+            double p = fft[b].re * fft[b].re + fft[b].im * fft[b].im;
+            double db = (p > 1e-20) ? (10.0 * log10(p)) : -120.0;
+            mag[(size_t)col * (size_t)n_bins + (size_t)b] = (float)db;
+            if (db > max_db) max_db = db;
+        }
+    }
+
+    /* Normalize into [0, 1] over a 55 dB dynamic range below peak */
+    const double dyn_db = 55.0;
+    double floor_db = max_db - dyn_db;
+    size_t total_cells = (size_t)n_cols * (size_t)n_bins;
+    for (size_t i = 0; i < total_cells; i++) {
+        double v = ((double)mag[i] - floor_db) / dyn_db;
+        if (v < 0.0) v = 0.0;
+        if (v > 1.0) v = 1.0;
+        mag[i] = (float)v;
+    }
+
+    free(win);
+    free(fft);
+
+    out->n_cols = n_cols;
+    out->n_bins = n_bins;
+    out->start_sec = start_sec;
+    out->end_sec = end_sec;
+    out->max_freq_hz = max_freq_hz;
+    out->mag_db = mag;
+    return 0;
+}
+
 AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, int sample_rate,
                                      double start_sec, double end_sec, double max_formant_hz) {
     AcousticAnalysis out;

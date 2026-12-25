@@ -57,6 +57,11 @@ typedef struct {
     float peaks[PEAK_BINS];
     int has_audio;
 
+    /* Cached wideband STFT spectrogram */
+    Spectrogram spec;
+    int show_spectrogram;
+    double spec_s, spec_e;
+
     AlignProject proj;
     NuiGapBuf *trans_buf;
 
@@ -178,6 +183,9 @@ static void refresh_analysis(AppState *app) {
 static void on_audio_loaded(AppState *app) {
     app->has_audio = 1;
     audio_compute_peaks(&app->audio, app->peaks, PEAK_BINS);
+    dsp_spectrogram_free(&app->spec);
+    app->spec_s = -1.0;
+    app->spec_e = -1.0;
     app->view_start = 0.0;
     app->view_end = app->audio.duration;
     app->has_sel = 0;
@@ -188,6 +196,45 @@ static void on_audio_loaded(AppState *app) {
     snprintf(app->status_msg, sizeof(app->status_msg),
              "Audio: %.120s (%.2fs, %d Hz)", app->audio.file_name,
              app->audio.duration, app->audio.sample_rate);
+}
+
+/* Auto-align transcription words across detected speech islands (VAD energy segmentation).
+ * TODO(ml): Conectar posteriors de modelo acustico ONNX/wav2vec2 a ctc_forced_align()
+ * para alineacion fonemica neural; actualmente usa segmentacion energetica multi-isla. */
+static int auto_align_words_energy(AppState *app) {
+    if (!app->has_audio || app->proj.word_count <= 0) return 0;
+    double is_s[64], is_e[64];
+    int n_is = dsp_find_speech_islands(app->audio.samples, app->audio.num_frames,
+                                       app->audio.sample_rate, is_s, is_e, 64);
+    if (n_is <= 0) return 0;
+
+    int nw = app->proj.word_count;
+    if (n_is >= nw) {
+        for (int i = 0; i < nw; i++) {
+            app->proj.words[i].has_time = 1;
+            app->proj.words[i].start_time = is_s[i];
+            app->proj.words[i].end_time = is_e[i];
+        }
+    } else {
+        /* Distribute words proportionally to island durations */
+        double total_dur = 0.0;
+        for (int k = 0; k < n_is; k++) total_dur += (is_e[k] - is_s[k]);
+        int w_idx = 0;
+        for (int k = 0; k < n_is && w_idx < nw; k++) {
+            double idur = is_e[k] - is_s[k];
+            int share = (k == n_is - 1) ? (nw - w_idx) : (int)round((idur / total_dur) * (double)nw);
+            if (share < 1) share = 1;
+            if (w_idx + share > nw) share = nw - w_idx;
+            double step = idur / (double)share;
+            for (int j = 0; j < share; j++) {
+                app->proj.words[w_idx].has_time = 1;
+                app->proj.words[w_idx].start_time = is_s[k] + (double)j * step;
+                app->proj.words[w_idx].end_time   = is_s[k] + (double)(j + 1) * step;
+                w_idx++;
+            }
+        }
+    }
+    return nw;
 }
 
 static int auto_select_active(AppState *app) {
@@ -440,6 +487,119 @@ static void draw_waveform(AppState *app, NuiUiRect r) {
     }
 
     /* Playback cursor */
+    double pos = audio_player_get_pos(app->player);
+    if (pos >= app->view_start && pos <= app->view_end) {
+        int cx = r.x + (int)round(((pos - app->view_start) / vd) * (double)r.w);
+        nui_gfx_draw_line(app->win, cx, r.y, cx, r.y + r.h, 0xFFFFFFFFu);
+    }
+
+    nui_gfx_reset_clip_rect(app->win);
+}
+
+static uint32_t spec_colormap(float v) {
+    if (v <= 0.02f) return 0xFF0A0A12u;
+    if (v > 1.0f) v = 1.0f;
+    uint32_t r, g, b;
+    if (v < 0.35f) {
+        float t = v / 0.35f;
+        r = (uint32_t)(10 + t * 85);
+        g = (uint32_t)(10 + t * 18);
+        b = (uint32_t)(18 + t * 120);
+    } else if (v < 0.72f) {
+        float t = (v - 0.35f) / 0.37f;
+        r = (uint32_t)(95 + t * 145);
+        g = (uint32_t)(28 + t * 112);
+        b = (uint32_t)(138 - t * 90);
+    } else {
+        float t = (v - 0.72f) / 0.28f;
+        r = (uint32_t)(240 + t * 15);
+        g = (uint32_t)(140 + t * 110);
+        b = (uint32_t)(48 + t * 185);
+    }
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+static void draw_spectrogram(AppState *app, NuiUiRect r) {
+    nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
+    nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF0A0A12u);
+    nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
+
+    if (!app->has_audio || r.w < 32 || r.h < 24) {
+        nui_gfx_reset_clip_rect(app->win);
+        return;
+    }
+
+    int target_cols = r.w / 2;
+    if (target_cols > 320) target_cols = 320;
+    if (target_cols < 16) target_cols = 16;
+    double max_f = phon_profile_max_formant_hz(&app->profile);
+
+    if (!app->spec.mag_db || app->spec.n_cols != target_cols ||
+        fabs(app->spec_s - app->view_start) > 1e-4 || fabs(app->spec_e - app->view_end) > 1e-4) {
+        if (dsp_compute_spectrogram(app->audio.samples, app->audio.num_frames, app->audio.sample_rate,
+                                    app->view_start, app->view_end, max_f, target_cols, &app->spec) == 0) {
+            app->spec_s = app->view_start;
+            app->spec_e = app->view_end;
+        }
+    }
+
+    if (app->spec.mag_db && app->spec.n_cols > 0 && app->spec.n_bins > 0) {
+        int nc = app->spec.n_cols;
+        int nb = app->spec.n_bins;
+        int rows = r.h < nb ? r.h : nb;
+        for (int c = 0; c < nc; c++) {
+            int x1 = r.x + (c * r.w) / nc;
+            int x2 = r.x + ((c + 1) * r.w) / nc;
+            int cw = x2 - x1;
+            if (cw < 1) cw = 1;
+            for (int ry = 0; ry < rows; ry++) {
+                int b = (ry * nb) / rows;
+                float val = app->spec.mag_db[(size_t)c * (size_t)nb + (size_t)b];
+                if (val <= 0.04f) continue;
+                int y1 = r.y + r.h - ((ry + 1) * r.h) / rows;
+                int y2 = r.y + r.h - (ry * r.h) / rows;
+                int ch = y2 - y1;
+                if (ch < 1) ch = 1;
+                nui_gfx_fill_rect(app->win, x1, y1, cw, ch, spec_colormap(val));
+            }
+        }
+    }
+
+    /* Frequency grid (1..5 kHz) */
+    for (double f = 1000.0; f < max_f; f += 1000.0) {
+        int gy = r.y + r.h - (int)round((f / max_f) * (double)r.h);
+        nui_gfx_draw_line(app->win, r.x, gy, r.x + r.w, gy, 0x40FFFFFFu);
+        char flbl[16];
+        snprintf(flbl, sizeof(flbl), "%.0fk", f / 1000.0);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, r.x + 3, gy - 11, flbl, COL_TEXT_DIM);
+    }
+
+    double vd = app->view_end - app->view_start;
+    if (vd <= 1e-6) vd = 1e-6;
+
+    /* Overlay measured F1, F2, F3 markers on active analyzed segment */
+    if (app->has_analysis && app->last_analysis.formants.count >= 2) {
+        double mid_t = 0.5 * (app->last_anal_s + app->last_anal_e);
+        if (mid_t >= app->view_start && mid_t <= app->view_end) {
+            int fx = r.x + (int)round(((mid_t - app->view_start) / vd) * (double)r.w);
+            int nf = app->last_analysis.formants.count < 3 ? app->last_analysis.formants.count : 3;
+            for (int k = 0; k < nf; k++) {
+                double fk = app->last_analysis.formants.freq[k];
+                if (fk <= 0.0 || fk > max_f) continue;
+                int fy = r.y + r.h - (int)round((fk / max_f) * (double)r.h);
+                nui_gfx_fill_circle(app->win, fx, fy, 4, COL_GREEN);
+            }
+        }
+    }
+
+    /* Synced selection & playback cursor */
+    if (app->has_sel) {
+        int x1 = r.x + (int)round(((app->sel_start - app->view_start) / vd) * (double)r.w);
+        int x2 = r.x + (int)round(((app->sel_end - app->view_start) / vd) * (double)r.w);
+        if (x2 < x1) { int tmp = x1; x1 = x2; x2 = tmp; }
+        nui_gfx_fill_rect_blend(app->win, x1, r.y, x2 - x1, r.h, 0x264A9EFFu);
+        nui_gfx_draw_rect(app->win, x1, r.y, x2 - x1, r.h, COL_BLUE);
+    }
     double pos = audio_player_get_pos(app->player);
     if (pos >= app->view_start && pos <= app->view_end) {
         int cx = r.x + (int)round(((pos - app->view_start) / vd) * (double)r.w);
@@ -769,18 +929,28 @@ static void draw_frame(AppState *app) {
     }
     nui_ui_label_ex(ui, app->status_msg, app->font_small, COL_TEXT_DIM, NUI_UI_ALIGN_RIGHT);
 
-    /* ── Waveform & Minimap Panel ── */
-    nui_ui_row(ui, 1, (const int[]){0}, 125);
-    NuiUiRect wr = nui_ui_next_rect(ui);
-    draw_waveform(app, wr);
+    /* ── Waveform, Spectrogram & Minimap Panel ── */
+    if (app->show_spectrogram) {
+        nui_ui_row(ui, 1, (const int[]){0}, 84);
+        NuiUiRect wr = nui_ui_next_rect(ui);
+        draw_waveform(app, wr);
 
-    nui_ui_row(ui, 1, (const int[]){0}, 22);
+        nui_ui_row(ui, 1, (const int[]){0}, 86);
+        NuiUiRect sr = nui_ui_next_rect(ui);
+        draw_spectrogram(app, sr);
+    } else {
+        nui_ui_row(ui, 1, (const int[]){0}, 125);
+        NuiUiRect wr = nui_ui_next_rect(ui);
+        draw_waveform(app, wr);
+    }
+
+    nui_ui_row(ui, 1, (const int[]){0}, 20);
     NuiUiRect mr = nui_ui_next_rect(ui);
     draw_minimap(app, mr);
 
     /* Waveform controls */
-    int ctrl_w[10] = { 76, 70, 74, 108, 52, 32, 32, 32, 32, 0 };
-    nui_ui_row(ui, 10, ctrl_w, 26);
+    int ctrl_w[12] = { 66, 66, 68, 90, 96, 68, 42, 28, 28, 28, 28, 0 };
+    nui_ui_row(ui, 12, ctrl_w, 26);
     if (nui_ui_button_ex(ui, audio_player_is_playing(app->player) ? "Pausa" : "Play", NUI_UI_BUTTON_PRIMARY, NULL)) {
         toggle_play(app);
     }
@@ -797,7 +967,15 @@ static void draw_frame(AppState *app) {
             snprintf(app->status_msg, sizeof(app->status_msg), "VAD: no se detecto voz activa.");
         }
     }
+    if (nui_ui_button(ui, "Auto-Alinear")) {
+        int n_al = auto_align_words_energy(app);
+        if (n_al > 0) snprintf(app->status_msg, sizeof(app->status_msg), "Auto-alineadas %d palabras por energia VAD", n_al);
+        else snprintf(app->status_msg, sizeof(app->status_msg), "Auto-Alinear: carga audio y escribe palabras primero.");
+    }
     if (nui_ui_button(ui, "Asignar [Ent]")) assign_selection(app);
+    if (nui_ui_button_ex(ui, "Espectr.", app->show_spectrogram ? NUI_UI_BUTTON_PRIMARY : NUI_UI_BUTTON_NORMAL, NULL)) {
+        app->show_spectrogram = !app->show_spectrogram;
+    }
     if (nui_ui_button(ui, "Fit")) { app->view_start = 0.0; app->view_end = get_dur(app); }
     if (nui_ui_button(ui, "<")) pan_view(app, -1.0);
     if (nui_ui_button(ui, ">")) pan_view(app, 1.0);
@@ -836,7 +1014,7 @@ static void draw_frame(AppState *app) {
 
     /* ── Bottom Work Area: Splitter (Left List | Right Editor & Judge) ── */
     NuiUiRect rem = nui_ui_content_rect(ui);
-    int used_y = 266;
+    int used_y = app->show_spectrogram ? 310 : 266;
     NuiUiRect work_r = { rem.x, rem.y + used_y, rem.w, win_h - (rem.y + used_y) - 10 };
     if (work_r.h < 220) work_r.h = 220;
 
@@ -1259,6 +1437,9 @@ int main(int argc, char **argv) {
     app.selected_word = -1;
     app.selected_sent = -1;
     app.split_pos = 340;
+    app.show_spectrogram = 1;
+    app.spec_s = -1.0;
+    app.spec_e = -1.0;
     app.view_start = 0.0;
     app.view_end = 1.0;
 
@@ -1298,6 +1479,7 @@ int main(int argc, char **argv) {
     }
 
     nui_gapbuf_destroy(app.trans_buf);
+    dsp_spectrogram_free(&app.spec);
     audio_player_destroy(app.player);
     audio_free(&app.ref_synth);
     audio_free(&app.audio);

@@ -53,6 +53,14 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
         .f3_weight = 0.90, .is_front_rounded = 0
     },
     {
+        .ipa = "əɚ", .label = "Mandarin /əɚ/ (diptongo rotico: er)", .example = "ér / èr",
+        .lang = LANG_MANDARIN, .pclass = PHONEME_DIPHTHONG,
+        .ref_f1 = 654.1, .ref_f2 = 1220.4, .ref_f3 = 2258.3,
+        .ref_f1_end = 428.3, .ref_f2_end = 1434.6, .ref_f3_end = 1810.8,
+        .sd_f1_bark = 0.65, .sd_f2_bark = 0.85, .sd_f3_bark = 0.85,
+        .f3_weight = 0.90
+    },
+    {
         .ipa = "ʂ", .label = "Mandarin /ʂ/ (sh apical post-alveolar)", .example = "shī / shān",
         .lang = LANG_MANDARIN, .pclass = PHONEME_FRICATIVE,
         .ref_cog_hz = 3400.0, .cog_tol_hz = 700.0, .ref_peak_hz = 2500.0
@@ -712,8 +720,13 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         double z2s = (phon_hz_to_bark(obs->formants_onset.freq[1]) - phon_hz_to_bark(res.pred_f2_hz)) / 0.90;
         double z1e = (phon_hz_to_bark(obs->formants_offset.freq[0]) - phon_hz_to_bark(res.pred_f1_end_hz)) / 0.75;
         double z2e = (phon_hz_to_bark(obs->formants_offset.freq[1]) - phon_hz_to_bark(res.pred_f2_end_hz)) / 0.90;
+        double z3e = 0.0;
+        if (target->ref_f3_end > 500.0 && obs->formants_offset.count >= 3 && obs->formants_offset.freq[2] > 500.0) {
+            double pred_f3_end = target->ref_f3_end * profile->alpha_nearey;
+            z3e = (phon_hz_to_bark(obs->formants_offset.freq[2]) - phon_hz_to_bark(pred_f3_end)) / 0.85;
+        }
 
-        double dm = sqrt(0.5 * (z1s * z1s + z2s * z2s + z1e * z1e + z2e * z2e));
+        double dm = sqrt(0.5 * (z1s * z1s + z2s * z2s + z1e * z1e + z2e * z2e) + 0.6 * z3e * z3e);
         res.mahalanobis_dist = dm;
         res.score_0_100 = 100.0 * exp(-0.22 * dm * dm);
         res.pass = (dm <= 1.9);
@@ -722,6 +735,10 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
             snprintf(res.feedback, sizeof(res.feedback),
                      "Diptongo /%s/ logrado! Trayectoria F2: %.0f -> %.0f Hz (D_M=%.2f).",
                      target->ipa, obs->formants_onset.freq[1], obs->formants_offset.freq[1], dm);
+        } else if (target->ref_f3_end > 500.0 && z3e > 1.2) {
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "Falta rotizacion final en /%s/ (D_M=%.2f): eleva/retrae la punta lingual para bajar F3.",
+                     target->ipa, dm);
         } else {
             double err_start = hypot(z1s, z2s);
             double err_end   = hypot(z1e, z2e);

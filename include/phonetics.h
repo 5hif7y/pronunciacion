@@ -66,8 +66,8 @@ typedef struct {
     double dur_weight;      /* Weight of duration error in combined distance (0..1) */
     int is_tense;           /* 1 = long/tense, 0 = short/lax */
 
-    /* Diphthong offset target (-20 ms from end, Patzold & Simpson 1997) */
-    double ref_f1_end, ref_f2_end;
+    /* Diphthong offset target (-20 ms from end, Patzold & Simpson 1997; Zee & Lee 2001) */
+    double ref_f1_end, ref_f2_end, ref_f3_end;
 
     /* Fricative norms */
     double ref_cog_hz;
