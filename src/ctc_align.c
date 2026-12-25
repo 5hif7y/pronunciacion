@@ -21,6 +21,10 @@ int ctc_forced_align(const float *log_probs, int T, int V,
     if (!log_probs || !targets || !out_paths || T <= 0 || V <= 0 || L <= 0) {
         return -1;
     }
+    if (blank < 0 || blank >= V) return -1;
+    for (int i = 0; i < L; i++) {
+        if (targets[i] < 0 || targets[i] >= V) return -1;
+    }
 
     int R = 0;
     for (int i = 1; i < L; i++) {
@@ -98,10 +102,10 @@ int ctc_forced_align(const float *log_probs, int T, int V,
 
             float best = x0;
             size_t bp_idx = seek + (size_t)(i - start_loop);
-            if (x2 > x1 && x2 > x0) {
+            if (x2 >= x1 && x2 > x0) {
                 best = x2;
                 bit_set(bp_bit1, bp_idx);
-            } else if (x1 > x0 && x1 > x2) {
+            } else if (x1 > x0) {
                 best = x1;
                 bit_set(bp_bit0, bp_idx);
             }
@@ -119,7 +123,9 @@ int ctc_forced_align(const float *log_probs, int T, int V,
         out_paths[t] = lbl;
         if (t == 0) break;
 
+        if ((size_t)ltr_idx < bp_offset[t - 1]) break;
         size_t idx = bp_seek[t - 1] + ((size_t)ltr_idx - bp_offset[t - 1]);
+        if (idx >= max_bp) break;
         int step = (bit_get(bp_bit1, idx) << 1) | bit_get(bp_bit0, idx);
         ltr_idx -= step;
         if (ltr_idx < 0) ltr_idx = 0;
@@ -144,7 +150,7 @@ int ctc_merge_spans(const int32_t *paths, const float *log_probs, int T, int V,
         while (j < T && paths[j] == tok) j++;
         if (tok != blank) {
             float sum = 0.0f;
-            if (log_probs && V > 0) {
+            if (log_probs && V > 0 && tok >= 0 && tok < V) {
                 for (int k = i; k < j; k++) sum += log_probs[(size_t)k * (size_t)V + (size_t)tok];
             }
             out_spans[count].token_id = tok;

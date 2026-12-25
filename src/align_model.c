@@ -68,7 +68,9 @@ static void auto_detect_breaks(AlignProject *proj, const char *raw_text) {
 void align_sync_words(AlignProject *proj, const char *raw_text) {
     if (!proj || !raw_text) return;
 
-    AlignWord prev[ALIGN_MAX_WORDS];
+    /* Heap-allocated to avoid ~2.18 MB stack overflow (especially on Windows 1 MB stack) */
+    AlignWord *prev = (AlignWord *)calloc(ALIGN_MAX_WORDS, sizeof(AlignWord));
+    if (!prev) return;
     int prev_count = proj->word_count;
     memcpy(prev, proj->words, (size_t)prev_count * sizeof(AlignWord));
 
@@ -110,6 +112,7 @@ void align_sync_words(AlignProject *proj, const char *raw_text) {
         }
     }
     align_derive_sentences(proj);
+    free(prev);
 }
 
 void align_derive_sentences(AlignProject *proj) {
@@ -141,11 +144,12 @@ void align_derive_sentences(AlignProject *proj) {
         s->word_end = end;
 
         size_t pos = 0;
-        for (int w = start; w <= end; w++) {
+        for (int w = start; w <= end && pos + 1 < sizeof(s->text); w++) {
             int written = snprintf(s->text + pos, sizeof(s->text) - pos,
                                    "%s%s", (w > start ? " " : ""), proj->words[w].text);
-            if (written > 0 && pos + (size_t)written < sizeof(s->text)) {
-                pos += (size_t)written;
+            if (written > 0) {
+                if (pos + (size_t)written < sizeof(s->text)) pos += (size_t)written;
+                else pos = sizeof(s->text) - 1;
             }
         }
 
@@ -199,19 +203,27 @@ void align_split_ipa_group(AlignProject *proj, int word_idx, int group_idx, int 
     AlignWord *w = &proj->words[word_idx];
     if (group_idx < 0 || group_idx >= w->group_count || w->group_count >= ALIGN_MAX_GROUPS) return;
 
-    size_t len = strlen(w->groups[group_idx].graphemes);
+    const char *g = w->groups[group_idx].graphemes;
+    size_t len = strlen(g);
     if (byte_pos <= 0 || (size_t)byte_pos >= len) return;
+
+    /* Advance byte_pos to the next valid UTF-8 codepoint boundary (avoid splitting multibyte chars) */
+    size_t split_at = (size_t)byte_pos;
+    while (split_at < len && (((unsigned char)g[split_at] & 0xC0u) == 0x80u)) {
+        split_at++;
+    }
+    if (split_at >= len) return;
 
     for (int i = w->group_count; i > group_idx + 1; i--) {
         w->groups[i] = w->groups[i - 1];
     }
     w->group_count++;
 
-    strncpy(w->groups[group_idx + 1].graphemes, w->groups[group_idx].graphemes + byte_pos,
+    strncpy(w->groups[group_idx + 1].graphemes, w->groups[group_idx].graphemes + split_at,
             ALIGN_MAX_TEXT - 1);
     w->groups[group_idx + 1].graphemes[ALIGN_MAX_TEXT - 1] = '\0';
     w->groups[group_idx + 1].ipa[0] = '\0';
-    w->groups[group_idx].graphemes[byte_pos] = '\0';
+    w->groups[group_idx].graphemes[split_at] = '\0';
 }
 
 static void write_json_str(FILE *f, const char *s) {
