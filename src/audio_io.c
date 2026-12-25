@@ -506,6 +506,19 @@ float audio_recorder_get_level(const AudioRecorder *rec) {
     return (float)atomic_load(&rec->level_x1000) / 1000.0f;
 }
 
+size_t audio_recorder_peek_recent(const AudioRecorder *rec, float *out_buf, size_t max_frames, int *out_sr) {
+    if (out_sr) *out_sr = 0;
+    if (!rec || !out_buf || max_frames == 0 || !rec->samples || rec->sample_rate <= 0) return 0;
+    if (!atomic_load(&rec->recording)) return 0;
+    size_t w = atomic_load(&rec->written);
+    if (w == 0) return 0;
+    if (w > rec->capacity) w = rec->capacity;
+    size_t n = (w < max_frames) ? w : max_frames;
+    memcpy(out_buf, rec->samples + (w - n), n * sizeof(float));
+    if (out_sr) *out_sr = rec->sample_rate;
+    return n;
+}
+
 int audio_recorder_stop_and_take(AudioRecorder *rec, AudioBuffer *out) {
     if (!rec || !out) return -1;
     atomic_store(&rec->recording, 0);

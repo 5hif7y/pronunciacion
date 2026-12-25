@@ -11,6 +11,8 @@
 #include <string.h>
 
 #define PEAK_BINS 4000
+#define LIVE_TRAIL_MAX 48
+#define LIVE_VOWEL_TRAIL_MAX 20
 #define MIN_VIEW_DUR 0.05
 #define ZOOM_FACTOR 0.15
 #define PAN_FACTOR 0.20
@@ -112,6 +114,20 @@ typedef struct {
     int hist_count;
     int hist_lang;
     int hist_target;
+
+    /* Real-time live acoustic tracker during microphone recording */
+    int live_tick;
+    int live_has_formant;
+    double live_f1_ema, live_f2_ema, live_f3_ema;
+    double live_trail_f1[LIVE_VOWEL_TRAIL_MAX];
+    double live_trail_f2[LIVE_VOWEL_TRAIL_MAX];
+    int live_trail_count;
+    int live_has_pitch;
+    double live_f0_hz;
+    double live_chao_val;
+    double live_chao_trail[LIVE_TRAIL_MAX];
+    int live_chao_valid[LIVE_TRAIL_MAX];
+    int live_chao_count;
 
     char status_msg[256];
 } AppState;
@@ -344,10 +360,111 @@ static int apply_wizard_capture(AppState *app, int step) {
     return 0;
 }
 
+static void reset_live_tracker(AppState *app) {
+    app->live_tick = 0;
+    app->live_has_formant = 0;
+    app->live_f1_ema = 0.0;
+    app->live_f2_ema = 0.0;
+    app->live_f3_ema = 0.0;
+    app->live_trail_count = 0;
+    app->live_has_pitch = 0;
+    app->live_f0_hz = 0.0;
+    app->live_chao_val = 3.0;
+    app->live_chao_count = 0;
+}
+
+static void update_live_tracker(AppState *app) {
+    if (!app->recorder || !audio_recorder_is_recording(app->recorder)) return;
+    float buf[4096];
+    int sr = 0;
+    size_t n = audio_recorder_peek_recent(app->recorder, buf, 4096, &sr);
+    if (n < 512 || sr <= 0) return;
+
+    size_t win = (size_t)round(0.070 * (double)sr);
+    if (win < 512) win = 512;
+    if (win > n) win = n;
+    const float *seg = buf + (n - win);
+
+    double sum_sq = 0.0;
+    for (size_t i = 0; i < win; i++) sum_sq += (double)seg[i] * (double)seg[i];
+    double rms = sqrt(sum_sq / (double)win);
+
+    if (rms < 0.012) {
+        app->live_has_pitch = 0;
+        if (app->live_chao_count > 0) {
+            if (app->live_chao_count == LIVE_TRAIL_MAX) {
+                memmove(&app->live_chao_trail[0], &app->live_chao_trail[1], (LIVE_TRAIL_MAX - 1) * sizeof(double));
+                memmove(&app->live_chao_valid[0], &app->live_chao_valid[1], (LIVE_TRAIL_MAX - 1) * sizeof(int));
+                app->live_chao_count--;
+            }
+            app->live_chao_trail[app->live_chao_count] = 0.0;
+            app->live_chao_valid[app->live_chao_count] = 0;
+            app->live_chao_count++;
+        }
+        return;
+    }
+
+    PitchResult pr = dsp_extract_pitch_ac(seg, win, sr, 50.0, 550.0);
+    if (pr.voiced && pr.f0_hz >= 50.0 && pr.f0_hz <= 550.0) {
+        app->live_has_pitch = 1;
+        app->live_f0_hz = pr.f0_hz;
+        app->live_chao_val = phon_hz_to_chao_t(pr.f0_hz, app->profile.f0_min_hz, app->profile.f0_max_hz);
+        if (app->live_chao_count == LIVE_TRAIL_MAX) {
+            memmove(&app->live_chao_trail[0], &app->live_chao_trail[1], (LIVE_TRAIL_MAX - 1) * sizeof(double));
+            memmove(&app->live_chao_valid[0], &app->live_chao_valid[1], (LIVE_TRAIL_MAX - 1) * sizeof(int));
+            app->live_chao_count--;
+        }
+        app->live_chao_trail[app->live_chao_count] = app->live_chao_val;
+        app->live_chao_valid[app->live_chao_count] = 1;
+        app->live_chao_count++;
+
+        double max_f = phon_profile_max_formant_hz(&app->profile);
+        FormantResult fr = dsp_extract_formants_burg(seg, win, sr, max_f, 3);
+        if (fr.count >= 2 && fr.freq[0] > 150.0 && fr.freq[0] < 1300.0 &&
+            fr.freq[1] > fr.freq[0] + 100.0 && fr.freq[1] < 3600.0) {
+            if (!app->live_has_formant) {
+                app->live_f1_ema = fr.freq[0];
+                app->live_f2_ema = fr.freq[1];
+                app->live_f3_ema = (fr.count >= 3 && fr.freq[2] > fr.freq[1] + 100.0) ? fr.freq[2] : 0.0;
+            } else {
+                app->live_f1_ema = 0.45 * fr.freq[0] + 0.55 * app->live_f1_ema;
+                app->live_f2_ema = 0.45 * fr.freq[1] + 0.55 * app->live_f2_ema;
+                if (fr.count >= 3 && fr.freq[2] > fr.freq[1] + 100.0) {
+                    app->live_f3_ema = (app->live_f3_ema > 0.0)
+                                       ? (0.45 * fr.freq[2] + 0.55 * app->live_f3_ema)
+                                       : fr.freq[2];
+                }
+            }
+            app->live_has_formant = 1;
+            if (app->live_trail_count == LIVE_VOWEL_TRAIL_MAX) {
+                memmove(&app->live_trail_f1[0], &app->live_trail_f1[1], (LIVE_VOWEL_TRAIL_MAX - 1) * sizeof(double));
+                memmove(&app->live_trail_f2[0], &app->live_trail_f2[1], (LIVE_VOWEL_TRAIL_MAX - 1) * sizeof(double));
+                app->live_trail_count--;
+            }
+            app->live_trail_f1[app->live_trail_count] = app->live_f1_ema;
+            app->live_trail_f2[app->live_trail_count] = app->live_f2_ema;
+            app->live_trail_count++;
+        }
+    } else {
+        app->live_has_pitch = 0;
+        if (app->live_chao_count > 0) {
+            if (app->live_chao_count == LIVE_TRAIL_MAX) {
+                memmove(&app->live_chao_trail[0], &app->live_chao_trail[1], (LIVE_TRAIL_MAX - 1) * sizeof(double));
+                memmove(&app->live_chao_valid[0], &app->live_chao_valid[1], (LIVE_TRAIL_MAX - 1) * sizeof(int));
+                app->live_chao_count--;
+            }
+            app->live_chao_trail[app->live_chao_count] = 0.0;
+            app->live_chao_valid[app->live_chao_count] = 0;
+            app->live_chao_count++;
+        }
+    }
+}
+
 static void start_async_recording(AppState *app, int context, int wiz_step) {
     if (!app->recorder) return;
     audio_player_stop(app->player);
     app->playing_ref_synth = 0;
+    reset_live_tracker(app);
     double max_s = app->rec_auto_2s ? 2.0 : 5.0;
     app->rec_context = context;
     app->rec_wiz_step = wiz_step;
@@ -710,36 +827,82 @@ static void draw_minimap(AppState *app, NuiUiRect r) {
     nui_gfx_reset_clip_rect(app->win);
 }
 
-/* Draw F1-F2 Vowel Triangle Plot (classic inverted phonetic axes: F2 right->left, F1 top->bottom) */
+/* Draw F1-F2 Vowel Triangle Plot (classic inverted phonetic axes: F2 right->left, F1 top->bottom)
+ * Includes speaker-adapted axis scaling, Bark tolerance ellipse (dm=1.35), live recording trail,
+ * articulatory guidance arrow, and optional F3 lip-rounding gauge bar. */
 static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *target, const JudgeResult *jr) {
     nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
     nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF0A0A12u);
     nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
 
-    int pad = 28;
-    int px = r.x + pad, py = r.y + 18, pw = r.w - pad - 14, ph = r.h - 36;
-    if (pw < 60 || ph < 60) { nui_gfx_reset_clip_rect(app->win); return; }
+    int show_f3_bar = (target && (target->pclass == PHONEME_VOWEL || target->pclass == PHONEME_DIPHTHONG) &&
+                       (target->is_front_rounded || target->f3_weight >= 0.70));
+    int f3_h = show_f3_bar ? 26 : 0;
 
-    /* Ranges: F2 in [2800..600] (left to right), F1 in [200..950] (top to bottom) */
-    const double f2_max = 2800.0, f2_min = 600.0;
-    const double f1_min = 200.0,  f1_max = 950.0;
+    int pad_l = 38, pad_r = 14, pad_t = 20, pad_b = 22 + f3_h;
+    int px = r.x + pad_l, py = r.y + pad_t;
+    int pw = r.w - pad_l - pad_r, ph = r.h - pad_t - pad_b;
+    if (pw < 60 || ph < 50) { nui_gfx_reset_clip_rect(app->win); return; }
 
-    /* Grid & axis labels */
+    /* Speaker-adapted phonetic ranges (handles male, female & child VTL cleanly) */
+    double alpha = app->profile.alpha_nearey;
+    if (alpha < 0.80) alpha = 0.80;
+    if (alpha > 1.45) alpha = 1.45;
+    double f2_max = ceil((2700.0 * alpha) / 200.0) * 200.0;
+    double f2_min = 500.0;
+    double f1_min = 180.0;
+    double f1_max = ceil((920.0 * alpha) / 100.0) * 100.0;
+
+    /* Subtle Hz gridlines & ticks */
     nui_gfx_draw_rect(app->win, px, py, pw, ph, COL_BORDER);
-    nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, "F2 (Hz) 2800 -> 600  |  F1 (Hz) 200 -> 950", COL_TEXT_DIM);
+    for (int f2g = 1000; f2g < (int)f2_max; f2g += 500) {
+        double nx = (f2_max - (double)f2g) / (f2_max - f2_min);
+        int gx = px + (int)round(nx * (double)pw);
+        nui_gfx_draw_line(app->win, gx, py, gx, py + ph, 0xFF171724u);
+        char lbl[16];
+        snprintf(lbl, sizeof(lbl), "%d", f2g);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, gx - 12, py + ph + 3, lbl, COL_TEXT_DIM);
+    }
+    for (int f1g = 200; f1g < (int)f1_max; f1g += 200) {
+        double ny = ((double)f1g - f1_min) / (f1_max - f1_min);
+        int gy = py + (int)round(ny * (double)ph);
+        nui_gfx_draw_line(app->win, px, gy, px + pw, gy, 0xFF171724u);
+        char lbl[16];
+        snprintf(lbl, sizeof(lbl), "%d", f1g);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, r.x + 5, gy - 6, lbl, COL_TEXT_DIM);
+    }
 
-    /* Plot L1 anchor vowels polygon (/i/ -> /e/ -> /a/ -> /o/ -> /u/ -> /i/) */
+    int is_rec = audio_recorder_is_recording(app->recorder);
+    if (is_rec && app->live_has_formant) {
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "VIVO  F1=%.0f  F2=%.0f  F3=%.0f Hz",
+                 app->live_f1_ema, app->live_f2_ema, app->live_f3_ema);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, hdr, COL_BLUE);
+    } else {
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "Triangulo F1xF2 (calibrado alpha=%.2f)  |  Ambar: objetivo  |  Azul: tu voz",
+                 app->profile.alpha_nearey);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, hdr, COL_TEXT_DIM);
+    }
+
+    /* Plot L1 anchor vowels polygon (/i/ -> /e/ -> /a/ -> /o/ -> /u/) */
     static const char *VLAB[5] = {"/i/", "/e/", "/a/", "/o/", "/u/"};
+    float poly_xy[10];
     int vx[5], vy[5];
     for (int i = 0; i < 5; i++) {
         double nx = (f2_max - app->profile.l1_f2[i]) / (f2_max - f2_min);
         double ny = (app->profile.l1_f1[i] - f1_min) / (f1_max - f1_min);
         vx[i] = px + (int)round(nx * (double)pw);
         vy[i] = py + (int)round(ny * (double)ph);
+        poly_xy[2 * i]     = (float)vx[i];
+        poly_xy[2 * i + 1] = (float)vy[i];
     }
+    int n_cal_v = phon_profile_calibrated_vowel_count(&app->profile);
+    nui_gfx_fill_polygon(app->win, poly_xy, 5, n_cal_v >= 3 ? 0x1634D399u : 0x106B6B80u);
     for (int i = 0; i < 5; i++) {
         int j = (i + 1) % 5;
-        nui_gfx_draw_line_aa(app->win, (float)vx[i], (float)vy[i], (float)vx[j], (float)vy[j], 1.5f, 0x806B6B80u);
+        nui_gfx_draw_line_aa(app->win, (float)vx[i], (float)vy[i], (float)vx[j], (float)vy[j], 1.5f,
+                             n_cal_v >= 3 ? 0x8034D399u : 0x806B6B80u);
     }
     for (int i = 0; i < 5; i++) {
         uint32_t c = app->profile.l1_vowel_set[i] ? COL_GREEN : COL_TEXT_DIM;
@@ -747,92 +910,284 @@ static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targ
         nui_gfx_draw_text_utf8(app->win, app->font_small, vx[i] + 6, vy[i] - 6, VLAB[i], c);
     }
 
-    /* Plot predicted L2 target if vowel or diphthong */
-    if (target && (target->pclass == PHONEME_VOWEL || target->pclass == PHONEME_DIPHTHONG) && jr && jr->pred_f1_hz > 0.0) {
-        double nx = (f2_max - jr->pred_f2_hz) / (f2_max - f2_min);
-        double ny = (jr->pred_f1_hz - f1_min) / (f1_max - f1_min);
-        int tx = px + (int)round(nx * (double)pw);
-        int ty = py + (int)round(ny * (double)ph);
-        nui_gfx_fill_circle(app->win, tx, ty, 14, 0x30E8A832u);
-        nui_gfx_fill_circle(app->win, tx, ty, 5, COL_ACCENT);
-        nui_gfx_draw_text_utf8(app->win, app->font_small, tx + 8, ty - 7, target->ipa, COL_ACCENT);
+    /* Always plot predicted L2 target + Bark tolerance ellipse (dm <= 1.35) for vowel/diphthong */
+    double pred_f1 = 0.0, pred_f2 = 0.0, pred_f3 = 0.0;
+    double pred_f1_end = 0.0, pred_f2_end = 0.0;
+    int tx = 0, ty = 0, has_target_pt = 0;
+    double sd1_b = 0.45, sd2_b = 0.55;
+    if (target && (target->pclass == PHONEME_VOWEL || target->pclass == PHONEME_DIPHTHONG)) {
+        pred_f1 = (jr && jr->pred_f1_hz > 0.0) ? jr->pred_f1_hz : (target->ref_f1 * app->profile.alpha_nearey);
+        pred_f2 = (jr && jr->pred_f2_hz > 0.0) ? jr->pred_f2_hz : (target->ref_f2 * app->profile.alpha_nearey);
+        pred_f3 = (jr && jr->pred_f3_hz > 0.0) ? jr->pred_f3_hz : (target->ref_f3 * app->profile.alpha_nearey);
+        if (target->pclass == PHONEME_DIPHTHONG && target->ref_f1_end > 0.0) {
+            pred_f1_end = (jr && jr->pred_f1_end_hz > 0.0) ? jr->pred_f1_end_hz : (target->ref_f1_end * app->profile.alpha_nearey);
+            pred_f2_end = (jr && jr->pred_f2_end_hz > 0.0) ? jr->pred_f2_end_hz : (target->ref_f2_end * app->profile.alpha_nearey);
+        }
+        if (pred_f1 > 0.0 && pred_f2 > 0.0) {
+            has_target_pt = 1;
+            double z1_t = phon_hz_to_bark(pred_f1);
+            double z2_t = phon_hz_to_bark(pred_f2);
+            double rep1 = phon_hz_to_bark(pred_f1 + phon_repetition_sd_hz(pred_f1)) - z1_t;
+            double rep2 = phon_hz_to_bark(pred_f2 + phon_repetition_sd_hz(pred_f2)) - z2_t;
+            sd1_b = fmax(target->sd_f1_bark > 0.0 ? target->sd_f1_bark : 0.45, rep1);
+            sd2_b = fmax(target->sd_f2_bark > 0.0 ? target->sd_f2_bark : 0.55, rep2);
 
-        if (target->pclass == PHONEME_DIPHTHONG && jr->pred_f1_end_hz > 0.0) {
-            double enx = (f2_max - jr->pred_f2_end_hz) / (f2_max - f2_min);
-            double eny = (jr->pred_f1_end_hz - f1_min) / (f1_max - f1_min);
-            int etx = px + (int)round(enx * (double)pw);
-            int ety = py + (int)round(eny * (double)ph);
-            nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, (float)etx, (float)ety, 2.0f, COL_ACCENT);
-            nui_gfx_fill_circle(app->win, etx, ety, 4, COL_ACCENT);
+            /* 32-segment tolerance ellipse (dm = 1.35 in Bark space) */
+            float ell_xy[33 * 2];
+            for (int k = 0; k <= 32; k++) {
+                double th = (2.0 * 3.14159265358979323846 * (double)k) / 32.0;
+                double ez1 = z1_t + 1.35 * sd1_b * sin(th);
+                double ez2 = z2_t + 1.35 * sd2_b * cos(th);
+                double ef1 = phon_bark_to_hz(ez1);
+                double ef2 = phon_bark_to_hz(ez2);
+                double enx = (f2_max - ef2) / (f2_max - f2_min);
+                double eny = (ef1 - f1_min) / (f1_max - f1_min);
+                ell_xy[2 * k]     = (float)(px + enx * (double)pw);
+                ell_xy[2 * k + 1] = (float)(py + eny * (double)ph);
+            }
+            nui_gfx_fill_polygon(app->win, ell_xy, 32, 0x24E8A832u);
+            nui_gfx_draw_polyline_aa(app->win, ell_xy, 33, 1.5f, 0xA8E8A832u, NULL, 0, 0.0f);
+
+            double nx = (f2_max - pred_f2) / (f2_max - f2_min);
+            double ny = (pred_f1 - f1_min) / (f1_max - f1_min);
+            tx = px + (int)round(nx * (double)pw);
+            ty = py + (int)round(ny * (double)ph);
+            nui_gfx_fill_circle(app->win, tx, ty, 5, COL_ACCENT);
+            nui_gfx_draw_text_utf8(app->win, app->font_small, tx + 8, ty - 7, target->ipa, COL_ACCENT);
+
+            if (target->pclass == PHONEME_DIPHTHONG && pred_f1_end > 0.0) {
+                double enx = (f2_max - pred_f2_end) / (f2_max - f2_min);
+                double eny = (pred_f1_end - f1_min) / (f1_max - f1_min);
+                int etx = px + (int)round(enx * (double)pw);
+                int ety = py + (int)round(eny * (double)ph);
+                nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, (float)etx, (float)ety, 2.0f, COL_ACCENT);
+                nui_gfx_fill_circle(app->win, etx, ety, 4, COL_ACCENT);
+            }
         }
     }
 
-    /* Plot observed vowel production (or diphthong trajectory) */
-    if (app->has_analysis && target && target->pclass == PHONEME_DIPHTHONG &&
-        app->last_analysis.formants_onset.count >= 2 && app->last_analysis.formants_offset.count >= 2) {
+    /* Live fading formant trail while recording */
+    if (is_rec && app->live_has_formant && app->live_trail_count > 0) {
+        int prev_x = -1, prev_y = -1;
+        for (int i = 0; i < app->live_trail_count; i++) {
+            double nx = (f2_max - app->live_trail_f2[i]) / (f2_max - f2_min);
+            double ny = (app->live_trail_f1[i] - f1_min) / (f1_max - f1_min);
+            int lx = px + (int)round(nx * (double)pw);
+            int ly = py + (int)round(ny * (double)ph);
+            uint32_t alpha_b = (uint32_t)(40 + (190 * (i + 1)) / app->live_trail_count);
+            uint32_t seg_col = (alpha_b << 24) | (COL_BLUE & 0x00FFFFFFu);
+            if (prev_x >= 0) {
+                nui_gfx_draw_line_aa(app->win, (float)prev_x, (float)prev_y, (float)lx, (float)ly, 2.0f, seg_col);
+            }
+            prev_x = lx;
+            prev_y = ly;
+        }
+        int in_zone = 0;
+        if (has_target_pt) {
+            double dz1 = (phon_hz_to_bark(app->live_f1_ema) - phon_hz_to_bark(pred_f1)) / sd1_b;
+            double dz2 = (phon_hz_to_bark(app->live_f2_ema) - phon_hz_to_bark(pred_f2)) / sd2_b;
+            in_zone = (sqrt(dz1 * dz1 + dz2 * dz2) <= 1.35);
+        }
+        uint32_t live_col = in_zone ? COL_GREEN : COL_BLUE;
+        nui_gfx_fill_circle(app->win, prev_x, prev_y, 10, (0x38u << 24) | (live_col & 0x00FFFFFFu));
+        nui_gfx_fill_circle(app->win, prev_x, prev_y, 5, live_col);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, prev_x + 8, prev_y - 7, "VIVO", live_col);
+    } else if (app->has_analysis && target && target->pclass == PHONEME_DIPHTHONG &&
+               app->last_analysis.formants_onset.count >= 2 && app->last_analysis.formants_offset.count >= 2) {
+        /* Post-recording diphthong trajectory */
         double nx1 = (f2_max - app->last_analysis.formants_onset.freq[1]) / (f2_max - f2_min);
         double ny1 = (app->last_analysis.formants_onset.freq[0] - f1_min) / (f1_max - f1_min);
         double nx2 = (f2_max - app->last_analysis.formants_offset.freq[1]) / (f2_max - f2_min);
         double ny2 = (app->last_analysis.formants_offset.freq[0] - f1_min) / (f1_max - f1_min);
         int ox1 = px + (int)round(nx1 * (double)pw), oy1 = py + (int)round(ny1 * (double)ph);
         int ox2 = px + (int)round(nx2 * (double)pw), oy2 = py + (int)round(ny2 * (double)ph);
-        nui_gfx_draw_line_aa(app->win, (float)ox1, (float)oy1, (float)ox2, (float)oy2, 2.0f, COL_BLUE);
-        nui_gfx_fill_circle(app->win, ox1, oy1, 5, COL_BLUE);
-        nui_gfx_fill_circle(app->win, ox2, oy2, 6, COL_BLUE);
-        nui_gfx_draw_text_utf8(app->win, app->font_small, ox2 + 8, oy2 - 7, "TU VOZ", COL_BLUE);
+        uint32_t vc = (jr && jr->pass) ? COL_GREEN : COL_BLUE;
+        nui_gfx_draw_line_aa(app->win, (float)ox1, (float)oy1, (float)ox2, (float)oy2, 2.2f, vc);
+        nui_gfx_fill_circle(app->win, ox1, oy1, 4, vc);
+        nui_gfx_fill_circle(app->win, ox2, oy2, 6, vc);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, ox2 + 8, oy2 - 7, "TU VOZ", vc);
     } else if (app->has_analysis && app->last_analysis.formants.count >= 2) {
+        /* Post-recording vowel dot + directional articulatory arrow if adjusting */
         double of1 = app->last_analysis.formants.freq[0];
         double of2 = app->last_analysis.formants.freq[1];
         double nx = (f2_max - of2) / (f2_max - f2_min);
         double ny = (of1 - f1_min) / (f1_max - f1_min);
         int ox = px + (int)round(nx * (double)pw);
         int oy = py + (int)round(ny * (double)ph);
-        nui_gfx_fill_circle(app->win, ox, oy, 6, COL_BLUE);
-        nui_gfx_draw_text_utf8(app->win, app->font_small, ox + 8, oy - 7, "TU VOZ", COL_BLUE);
+        uint32_t vc = (jr && jr->pass) ? COL_GREEN : COL_BLUE;
+
+        if (has_target_pt && jr && !jr->pass) {
+            float dash[2] = { 5.0f, 4.0f };
+            float arrow_xy[4] = { (float)ox, (float)oy, (float)tx, (float)ty };
+            nui_gfx_draw_polyline_aa(app->win, arrow_xy, 2, 1.5f, 0xB0F87171u, dash, 2, 0.0f);
+            double dx = (double)(tx - ox), dy = (double)(ty - oy);
+            double len = hypot(dx, dy);
+            if (len > 14.0) {
+                double ux = dx / len, uy = dy / len;
+                float ax1 = (float)(tx - ux * 8.0 - uy * 4.5);
+                float ay1 = (float)(ty - uy * 8.0 + ux * 4.5);
+                float ax2 = (float)(tx - ux * 8.0 + uy * 4.5);
+                float ay2 = (float)(ty - uy * 8.0 - ux * 4.5);
+                nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, ax1, ay1, 1.5f, COL_RED);
+                nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, ax2, ay2, 1.5f, COL_RED);
+            }
+        }
+        nui_gfx_fill_circle(app->win, ox, oy, 6, vc);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, ox + 8, oy - 7, "TU VOZ", vc);
+    }
+
+    /* Optional F3 lip-rounding / rhoticity gauge bar at bottom */
+    if (show_f3_bar && pred_f3 > 0.0) {
+        int by = r.y + r.h - f3_h + 3;
+        int bx = px, bw = pw;
+        double f3_lo = 1500.0, f3_hi = 3500.0;
+        double obs_f3 = (is_rec && app->live_has_formant && app->live_f3_ema > 0.0)
+                        ? app->live_f3_ema
+                        : ((app->has_analysis && app->last_analysis.formants.count >= 3)
+                           ? app->last_analysis.formants.freq[2] : 0.0);
+
+        char f3_lbl[96];
+        if (obs_f3 > 0.0) {
+            snprintf(f3_lbl, sizeof(f3_lbl), "F3 (redondeo/rotico): Obj %.0f Hz | Tu voz %.0f Hz", pred_f3, obs_f3);
+        } else {
+            snprintf(f3_lbl, sizeof(f3_lbl), "F3 (redondeo/rotico): Obj %.0f Hz", pred_f3);
+        }
+        nui_gfx_draw_text_utf8(app->win, app->font_small, bx, by, f3_lbl, COL_TEXT_DIM);
+
+        int bar_y = by + 14;
+        nui_gfx_fill_round_rect(app->win, bx, bar_y, bw, 6, 3, 0xFF1A1A28u);
+        double rt = (pred_f3 - f3_lo) / (f3_hi - f3_lo);
+        if (rt < 0.0) rt = 0.0;
+        if (rt > 1.0) rt = 1.0;
+        int t_px = bx + (int)round(rt * (double)bw);
+        int z_w = (int)round((260.0 / (f3_hi - f3_lo)) * (double)bw);
+        nui_gfx_fill_rect_blend(app->win, t_px - z_w, bar_y - 1, z_w * 2, 8, 0x50E8A832u);
+        nui_gfx_draw_line(app->win, t_px, bar_y - 2, t_px, bar_y + 7, COL_ACCENT);
+
+        if (obs_f3 > 0.0) {
+            double ro = (obs_f3 - f3_lo) / (f3_hi - f3_lo);
+            if (ro < 0.0) ro = 0.0;
+            if (ro > 1.0) ro = 1.0;
+            int o_px = bx + (int)round(ro * (double)bw);
+            uint32_t oc = (fabs(obs_f3 - pred_f3) <= 260.0) ? COL_GREEN : COL_BLUE;
+            nui_gfx_fill_circle(app->win, o_px, bar_y + 3, 4, oc);
+        }
     }
 
     nui_gfx_reset_clip_rect(app->win);
 }
 
-/* Draw Chao (1930) [1..5] Tone Contour Plot: target curve (amber) vs observed contour (blue) */
+/* Draw Chao (1930) [1..5] Tone Contour Plot:
+ * Includes calibrated Hz right axis, +/-0.65 Chao tolerance corridor, live scrolling pitch trail,
+ * and post-recording color-coded contour. */
 static void draw_tone_plot(AppState *app, NuiUiRect r, const L2TargetNorm *target, const JudgeResult *jr) {
     nui_gfx_set_clip_rect(app->win, r.x, r.y, r.w, r.h);
     nui_gfx_fill_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 0xFF0A0A12u);
     nui_gfx_draw_round_rect(app->win, r.x, r.y, r.w, r.h, 6, 1, COL_BORDER_LT);
 
-    int pad = 34;
-    int px = r.x + pad, py = r.y + 20, pw = r.w - pad - 16, ph = r.h - 36;
+    int pad_l = 30, pad_r = 46;
+    int px = r.x + pad_l, py = r.y + 20, pw = r.w - pad_l - pad_r, ph = r.h - 32;
     if (pw < 60 || ph < 60) { nui_gfx_reset_clip_rect(app->win); return; }
 
     nui_gfx_draw_rect(app->win, px, py, pw, ph, COL_BORDER);
-    nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3,
-                           "Contorno Tonal Chao [1..5]  |  Ambar: objetivo  |  Azul: tu voz", COL_TEXT_DIM);
 
-    /* Horizontal Chao grid lines 1..5 */
+    int is_rec = audio_recorder_is_recording(app->recorder);
+    if (is_rec) {
+        char hdr[96];
+        if (app->live_has_pitch) {
+            snprintf(hdr, sizeof(hdr), "VIVO  F0=%.1f Hz  (Chao %.1f)", app->live_f0_hz, app->live_chao_val);
+            nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, hdr, COL_BLUE);
+        } else {
+            nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3,
+                                   "VIVO  Esperando voz sonora...", COL_TEXT_DIM);
+        }
+    } else if (jr && jr->has_chao_contour) {
+        double c0 = jr->chao_valid[0] ? jr->chao_obs[0] : 0.0;
+        double cm = jr->chao_valid[PRON_CONTOUR_POINTS / 2] ? jr->chao_obs[PRON_CONTOUR_POINTS / 2] : 0.0;
+        double c1 = jr->chao_valid[PRON_CONTOUR_POINTS - 1] ? jr->chao_obs[PRON_CONTOUR_POINTS - 1] : 0.0;
+        char hdr[112];
+        snprintf(hdr, sizeof(hdr), "Chao [1..5]  |  Ambar: Obj  |  Tu voz: [%.1f -> %.1f -> %.1f]", c0, cm, c1);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3, hdr,
+                               jr->pass ? COL_GREEN : COL_TEXT_DIM);
+    } else {
+        nui_gfx_draw_text_utf8(app->win, app->font_small, px + 4, r.y + 3,
+                               "Contorno Tonal Chao [1..5]  |  Ambar: objetivo  |  Azul: tu voz", COL_TEXT_DIM);
+    }
+
+    /* Horizontal Chao grid lines 1..5 (left) + speaker calibrated Hz scale (right) */
+    double f0_lo = app->profile.f0_min_hz > 40.0 ? app->profile.f0_min_hz : 90.0;
+    double f0_hi = app->profile.f0_max_hz > f0_lo + 20.0 ? app->profile.f0_max_hz : 220.0;
     for (int lvl = 1; lvl <= 5; lvl++) {
         double ny = (5.0 - (double)lvl) / 4.0;
         int gy = py + (int)round(ny * (double)ph);
         nui_gfx_draw_line(app->win, px, gy, px + pw, gy, COL_BORDER);
         char lbl[8];
         snprintf(lbl, sizeof(lbl), "%d", lvl);
-        nui_gfx_draw_text_utf8(app->win, app->font_small, r.x + 12, gy - 6, lbl, COL_TEXT_DIM);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, r.x + 10, gy - 6, lbl, COL_TEXT_DIM);
+
+        double hz = f0_lo * pow(f0_hi / f0_lo, (double)(lvl - 1) / 4.0);
+        char hlbl[16];
+        snprintf(hlbl, sizeof(hlbl), "%.0fHz", hz);
+        nui_gfx_draw_text_utf8(app->win, app->font_small, px + pw + 4, gy - 6, hlbl, COL_TEXT_DIM);
     }
 
-    /* Target contour (start -> mid -> end) */
+    /* Target contour + +/-0.65 Chao tolerance corridor band */
     if (target) {
-        int x0 = px, x1 = px + pw / 2, x2 = px + pw;
+        double tol = 0.65;
+        double c_hi[3] = {
+            fmin(5.0, target->chao_start + tol),
+            fmin(5.0, target->chao_mid + tol),
+            fmin(5.0, target->chao_end + tol)
+        };
+        double c_lo[3] = {
+            fmax(1.0, target->chao_start - tol),
+            fmax(1.0, target->chao_mid - tol),
+            fmax(1.0, target->chao_end - tol)
+        };
+        float x0 = (float)px, x1 = (float)(px + pw / 2), x2 = (float)(px + pw);
+        float band_xy[12] = {
+            x0, (float)(py + ((5.0 - c_hi[0]) / 4.0) * (double)ph),
+            x1, (float)(py + ((5.0 - c_hi[1]) / 4.0) * (double)ph),
+            x2, (float)(py + ((5.0 - c_hi[2]) / 4.0) * (double)ph),
+            x2, (float)(py + ((5.0 - c_lo[2]) / 4.0) * (double)ph),
+            x1, (float)(py + ((5.0 - c_lo[1]) / 4.0) * (double)ph),
+            x0, (float)(py + ((5.0 - c_lo[0]) / 4.0) * (double)ph)
+        };
+        nui_gfx_fill_polygon(app->win, band_xy, 6, 0x22E8A832u);
+
         int y0 = py + (int)round(((5.0 - target->chao_start) / 4.0) * (double)ph);
         int y1 = py + (int)round(((5.0 - target->chao_mid) / 4.0) * (double)ph);
         int y2 = py + (int)round(((5.0 - target->chao_end) / 4.0) * (double)ph);
-        nui_gfx_draw_line_aa(app->win, (float)x0, (float)y0, (float)x1, (float)y1, 2.5f, COL_ACCENT);
-        nui_gfx_draw_line_aa(app->win, (float)x1, (float)y1, (float)x2, (float)y2, 2.5f, COL_ACCENT);
-        nui_gfx_fill_circle(app->win, x0, y0, 4, COL_ACCENT);
-        nui_gfx_fill_circle(app->win, x1, y1, 4, COL_ACCENT);
-        nui_gfx_fill_circle(app->win, x2, y2, 4, COL_ACCENT);
+        nui_gfx_draw_line_aa(app->win, x0, (float)y0, x1, (float)y1, 2.5f, COL_ACCENT);
+        nui_gfx_draw_line_aa(app->win, x1, (float)y1, x2, (float)y2, 2.5f, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, (int)x0, y0, 4, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, (int)x1, y1, 4, COL_ACCENT);
+        nui_gfx_fill_circle(app->win, (int)x2, y2, 4, COL_ACCENT);
     }
 
-    /* Observed Chao contour */
-    if (jr && jr->has_chao_contour) {
+    /* Live scrolling Chao contour during recording */
+    if (is_rec && app->live_chao_count > 0) {
+        int prev_x = -1, prev_y = -1;
+        int last_vx = -1, last_vy = -1;
+        int denom = (app->live_chao_count > 1) ? (app->live_chao_count - 1) : 1;
+        for (int i = 0; i < app->live_chao_count; i++) {
+            if (!app->live_chao_valid[i]) { prev_x = -1; continue; }
+            double tau = (double)i / (double)denom;
+            int cx = px + (int)round(tau * (double)pw);
+            int cy = py + (int)round(((5.0 - app->live_chao_trail[i]) / 4.0) * (double)ph);
+            if (prev_x >= 0) {
+                nui_gfx_draw_line_aa(app->win, (float)prev_x, (float)prev_y, (float)cx, (float)cy, 2.4f, COL_BLUE);
+            }
+            prev_x = cx; prev_y = cy;
+            last_vx = cx; last_vy = cy;
+        }
+        if (last_vx >= 0) {
+            nui_gfx_fill_circle(app->win, last_vx, last_vy, 9, 0x384A9EFFu);
+            nui_gfx_fill_circle(app->win, last_vx, last_vy, 4, COL_BLUE);
+        }
+    } else if (jr && jr->has_chao_contour) {
+        /* Post-recording observed Chao contour */
+        uint32_t col = jr->pass ? COL_GREEN : COL_BLUE;
         int prev_x = -1, prev_y = -1;
         for (int i = 0; i < PRON_CONTOUR_POINTS; i++) {
             if (!jr->chao_valid[i]) { prev_x = -1; continue; }
@@ -840,9 +1195,9 @@ static void draw_tone_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targe
             int cx = px + (int)round(tau * (double)pw);
             int cy = py + (int)round(((5.0 - jr->chao_obs[i]) / 4.0) * (double)ph);
             if (prev_x >= 0) {
-                nui_gfx_draw_line_aa(app->win, (float)prev_x, (float)prev_y, (float)cx, (float)cy, 2.0f, COL_BLUE);
+                nui_gfx_draw_line_aa(app->win, (float)prev_x, (float)prev_y, (float)cx, (float)cy, 2.2f, col);
             }
-            nui_gfx_fill_circle(app->win, cx, cy, 4, COL_BLUE);
+            nui_gfx_fill_circle(app->win, cx, cy, 4, col);
             prev_x = cx;
             prev_y = cy;
         }
@@ -1299,7 +1654,7 @@ static void draw_frame(AppState *app) {
         }
 
         /* 4. F1-F2 Vowel Triangle Plot or Chao Tone Contour Plot */
-        nui_ui_row(ui, 1, (const int[]){0}, 180);
+        nui_ui_row(ui, 1, (const int[]){0}, 230);
         NuiUiRect plot_r = nui_ui_next_rect(ui);
         if (target && target->pclass == PHONEME_TONE) {
             draw_tone_plot(app, plot_r, target, &jr);
@@ -1433,6 +1788,11 @@ static void draw_frame(AppState *app) {
             nui_ui_label_ex(ui, val, app->font_small, is_done ? COL_GREEN : COL_TEXT_DIM, NUI_UI_ALIGN_LEFT);
             nui_ui_pop_id(ui);
         }
+
+        nui_ui_space(ui, 6);
+        nui_ui_row(ui, 1, (const int[]){0}, 180);
+        NuiUiRect wiz_plot_r = nui_ui_next_rect(ui);
+        draw_vowel_plot(app, wiz_plot_r, NULL, NULL);
     } else if (app->right_tab == 2) {
         nui_ui_label_dim(ui, "Click en un separador para dividir o unir oraciones:");
         if (nui_ui_button(ui, "Re-detectar por puntuacion")) align_redetect_breaks(&app->proj);
@@ -1626,6 +1986,14 @@ int main(int argc, char **argv) {
         /* Auto-finalize recording when max duration (2s or 5s) elapses */
         if (was_recording && !now_recording) {
             finish_async_recording(&app);
+        }
+
+        /* Update real-time F0/Chao & F1-F3 tracker every ~66 ms while recording */
+        if (ev.type == NUI_EVT_TYPE_TIMER && now_recording) {
+            app.live_tick++;
+            if ((app.live_tick & 1) == 0) {
+                update_live_tracker(&app);
+            }
         }
 
         int state_changed = (was_playing != now_playing) || (was_recording != now_recording);

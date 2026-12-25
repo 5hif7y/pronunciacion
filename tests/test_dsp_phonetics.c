@@ -472,6 +472,12 @@ static void test_audit_regressions(void) {
     align_split_ipa_group(&ap, 0, 0, 1); /* byte 1 is start of 'ü' -> clean split "m" | "ü" */
     assert(strcmp(ap.words[0].groups[0].graphemes, "m") == 0);
     assert(strcmp(ap.words[0].groups[1].graphemes, "ü") == 0);
+
+    /* Lock-free live recorder peek must safely return 0 when NULL or idle */
+    float peek_buf[64];
+    int peek_sr = -1;
+    assert(audio_recorder_peek_recent(NULL, peek_buf, 64, &peek_sr) == 0);
+    assert(peek_sr == 0);
 }
 
 int main(void) {

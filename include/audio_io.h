@@ -53,6 +53,8 @@ int audio_recorder_is_recording(const AudioRecorder *rec);
 double audio_recorder_get_elapsed_sec(const AudioRecorder *rec);
 double audio_recorder_get_max_sec(const AudioRecorder *rec);
 float audio_recorder_get_level(const AudioRecorder *rec);
+/* Lock-free peek of the most recent mono samples while recording (returns frames copied). */
+size_t audio_recorder_peek_recent(const AudioRecorder *rec, float *out_buf, size_t max_frames, int *out_sr);
 /* Stops recording and transfers captured mono samples into *out (leaves *out untouched on failure). */
 int audio_recorder_stop_and_take(AudioRecorder *rec, AudioBuffer *out);
 
