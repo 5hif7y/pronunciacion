@@ -252,11 +252,37 @@ static void test_align_model(void) {
     assert(strcmp(proj.words[0].groups[0].graphemes, "H") == 0);
 }
 
+static void test_vad_and_f2_prime(void) {
+    printf("[TEST] Adaptive RMS VAD & Stevens F2-prime Integration...\n");
+    const int sr = 16000;
+    const size_t total = 32000; /* 2.0 s */
+    float *sig = (float *)calloc(total, sizeof(float));
+
+    /* Place a 400 ms vowel between 0.60 s and 1.00 s surrounded by silence */
+    synth_vowel(sig + 9600, 6400, sr, 135.0, 640.0, 1350.0, 2500.0);
+
+    double s = 0.0, e = 0.0;
+    int found = dsp_find_active_segment(sig, total, sr, &s, &e);
+    printf("       VAD detected active region: %.3f s -> %.3f s (expected ~0.60..1.00 s)\n", s, e);
+    assert(found == 1);
+    assert(s > 0.50 && s < 0.65);
+    assert(e > 0.95 && e < 1.10);
+    free(sig);
+
+    /* F2' integration (Stevens 1998 Cap. 4 & 6): /y:/ has Z3-Z2 < 3.5 Bark, /u:/ has Z3-Z2 > 3.5 Bark */
+    double f2p_y = phon_compute_f2_prime_hz(310.0, 1505.0, 2205.0);
+    double f2p_u = phon_compute_f2_prime_hz(309.0, 961.0, 2366.0);
+    printf("       F2'(/y:/) = %.1f Hz (>1505), F2'(/u:/) = %.1f Hz (==961)\n", f2p_y, f2p_u);
+    assert(f2p_y > 1550.0 && f2p_y < 2000.0);
+    assert(fabs(f2p_u - 961.0) < 1.0);
+}
+
 int main(void) {
     test_fft_and_moments();
     test_burg_formants_and_pitch();
     test_l1_to_l2_calibration_and_judge();
     test_dynamic_chao_tone_judge();
+    test_vad_and_f2_prime();
     test_ctc_forced_aligner();
     test_align_model();
     printf("ALL C11 TESTS PASSED!\n");

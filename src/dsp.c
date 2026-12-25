@@ -855,6 +855,99 @@ double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate) {
     return PRON_VOT_NA;
 }
 
+/* Adaptive RMS Voice Activity Detector: locates the main spoken island in a short recording
+ * (e.g. 2-3s calibration or L2 practice take) to auto-select the active utterance. */
+int dsp_find_active_segment(const float *samples, size_t n, int sample_rate,
+                            double *out_start_sec, double *out_end_sec) {
+    if (!samples || n < 64 || sample_rate <= 0 || !out_start_sec || !out_end_sec) return 0;
+
+    size_t step = (size_t)(sample_rate / 100); /* 10 ms frames */
+    if (step < 16) step = 16;
+    size_t n_frames = n / step;
+    if (n_frames < 3) return 0;
+
+    double *rms = (double *)calloc(n_frames, sizeof(double));
+    if (!rms) return 0;
+
+    double max_rms = 0.0;
+    double min_rms = 1e9;
+    for (size_t f = 0; f < n_frames; f++) {
+        double s = 0.0;
+        for (size_t i = 0; i < step; i++) {
+            double v = (double)samples[f * step + i];
+            s += v * v;
+        }
+        rms[f] = sqrt(s / (double)step);
+        if (rms[f] > max_rms) max_rms = rms[f];
+        if (rms[f] < min_rms) min_rms = rms[f];
+    }
+
+    if (max_rms < 1e-4) {
+        free(rms);
+        return 0;
+    }
+
+    /* 3-frame moving average to smooth micro-dips */
+    double *sm = (double *)calloc(n_frames, sizeof(double));
+    if (!sm) { free(rms); return 0; }
+    for (size_t f = 0; f < n_frames; f++) {
+        double acc = rms[f];
+        int cnt = 1;
+        if (f > 0) { acc += rms[f - 1]; cnt++; }
+        if (f + 1 < n_frames) { acc += rms[f + 1]; cnt++; }
+        sm[f] = acc / (double)cnt;
+    }
+
+    /* Adaptive threshold: noise floor + 15% of dynamic range */
+    double thresh = min_rms + 0.15 * (max_rms - min_rms);
+    if (thresh < 0.08 * max_rms) thresh = 0.08 * max_rms;
+
+    /* Find longest/strongest contiguous active island (bridging <= 40 ms internal dips) */
+    size_t best_s = 0, best_e = 0;
+    double best_energy = 0.0;
+    size_t f = 0;
+    while (f < n_frames) {
+        if (sm[f] < thresh) { f++; continue; }
+        size_t s = f;
+        size_t e = f;
+        double energy = 0.0;
+        size_t gap = 0;
+        while (f < n_frames) {
+            if (sm[f] >= thresh) {
+                energy += sm[f];
+                e = f + 1;
+                gap = 0;
+            } else {
+                gap++;
+                if (gap > 4) break; /* > 40 ms gap ends island */
+            }
+            f++;
+        }
+        if (energy > best_energy) {
+            best_energy = energy;
+            best_s = s;
+            best_e = e;
+        }
+    }
+
+    free(rms);
+    free(sm);
+
+    if (best_e <= best_s) return 0;
+
+    /* Small 15 ms safety pad on both edges without exceeding buffer */
+    double t_start = ((double)(best_s * step) / (double)sample_rate) - 0.015;
+    double t_end   = ((double)(best_e * step) / (double)sample_rate) + 0.015;
+    double dur = (double)n / (double)sample_rate;
+    if (t_start < 0.0) t_start = 0.0;
+    if (t_end > dur) t_end = dur;
+    if (t_end - t_start < 0.03) return 0;
+
+    *out_start_sec = t_start;
+    *out_end_sec = t_end;
+    return 1;
+}
+
 AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, int sample_rate,
                                      double start_sec, double end_sec, double max_formant_hz) {
     AcousticAnalysis out;

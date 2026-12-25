@@ -90,6 +90,10 @@ typedef struct {
     double score_0_100;
     int pass; /* 1 = good, 0 = needs adjustment */
 
+    /* Auditory integration metrics (Stevens 1998 Cap. 4 & 6; Chistovich & Lublinskaya 1979) */
+    double f2_prime_hz;       /* Effective F2' (integrates F2 & F3 when Z3 - Z2 < 3.5 Bark) */
+    double z3_minus_z2_bark;  /* Spectral distance Z3 - Z2 in Bark */
+
     /* Tone contour projection in Chao [1..5] for visualization */
     double chao_obs[PRON_CONTOUR_POINTS];
     int chao_valid[PRON_CONTOUR_POINTS];
@@ -110,6 +114,12 @@ double phon_repetition_sd_hz(double freq_hz);
 
 /* Adaptive LPC ceiling based on speaker VTL: 5000 Hz (>=16 cm) vs 5500 Hz (<16 cm) */
 double phon_profile_max_formant_hz(const SpeakerProfile *p);
+
+/* Effective F2' (Hz) via 3.5-Bark auditory integration (Stevens 1998 Cap. 4 & 6; Carlson et al. 1970) */
+double phon_compute_f2_prime_hz(double f1_hz, double f2_hz, double f3_hz);
+
+/* Calibration completeness helper: returns number of calibrated L1 vowels (0..5) */
+int phon_profile_calibrated_vowel_count(const SpeakerProfile *p);
 
 /* Initialize SpeakerProfile with default Spanish male reference (Bradlow 1995) */
 void phon_profile_init_default(SpeakerProfile *p);

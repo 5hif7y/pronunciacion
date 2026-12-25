@@ -300,6 +300,32 @@ double phon_profile_max_formant_hz(const SpeakerProfile *p) {
     return (p->vtl_cm > 0.0 && p->vtl_cm < 16.0) ? 5500.0 : 5000.0;
 }
 
+/* Effective second formant F2' (Stevens 1998 Sec. 4.2.7 & 6.6; Chistovich & Lublinskaya 1979):
+ * When Z3 - Z2 < 3.5 Bark (front vowels), F2 and F3 integrate perceptually into a single
+ * spectral center of gravity F2' between F2 and F3; otherwise F2' ~= F2. */
+double phon_compute_f2_prime_hz(double f1_hz, double f2_hz, double f3_hz) {
+    (void)f1_hz;
+    if (f2_hz <= 0.0) return 0.0;
+    if (f3_hz <= f2_hz) return f2_hz;
+    double z2 = phon_hz_to_bark(f2_hz);
+    double z3 = phon_hz_to_bark(f3_hz);
+    double dz = z3 - z2;
+    if (dz >= 3.5) return f2_hz;
+    /* Smooth integration weight rising as Z3 approaches Z2 (max ~0.45 toward F3) */
+    double w = 0.45 * (1.0 - dz / 3.5);
+    double z_eff = z2 + w * dz;
+    return phon_bark_to_hz(z_eff);
+}
+
+int phon_profile_calibrated_vowel_count(const SpeakerProfile *p) {
+    if (!p) return 0;
+    int c = 0;
+    for (int i = 0; i < 5; i++) {
+        if (p->l1_vowel_set[i]) c++;
+    }
+    return c;
+}
+
 void phon_profile_init_default(SpeakerProfile *p) {
     if (!p) return;
     memset(p, 0, sizeof(*p));
@@ -561,6 +587,13 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         double e3 = (obs->formants.count >= 3 && obs->formants.freq[2] > 500.0)
                         ? (phon_hz_to_bark(obs->formants.freq[2]) - phon_hz_to_bark(res.pred_f3_hz))
                         : 0.0;
+
+        if (obs->formants.count >= 3 && obs->formants.freq[2] > obs->formants.freq[1]) {
+            res.z3_minus_z2_bark = phon_hz_to_bark(obs->formants.freq[2]) - phon_hz_to_bark(obs->formants.freq[1]);
+            res.f2_prime_hz = phon_compute_f2_prime_hz(obs->formants.freq[0], obs->formants.freq[1], obs->formants.freq[2]);
+        } else {
+            res.f2_prime_hz = obs->formants.freq[1];
+        }
 
         double sd1 = effective_sd_bark(target->sd_f1_bark, res.pred_f1_hz);
         double sd2 = effective_sd_bark(target->sd_f2_bark, res.pred_f2_hz);

@@ -92,6 +92,11 @@ PitchContour dsp_extract_pitch_contour(const float *samples, size_t n, int sampl
 /* Estimate Voice Onset Time (ms) in a stop-vowel segment: burst onset -> first voiced frame */
 double dsp_estimate_vot_ms(const float *samples, size_t n, int sample_rate);
 
+/* Detect the primary active speech segment [out_start_sec, out_end_sec] via adaptive RMS VAD.
+ * Returns 1 if an active segment is found, 0 otherwise. */
+int dsp_find_active_segment(const float *samples, size_t n, int sample_rate,
+                            double *out_start_sec, double *out_end_sec);
+
 /* Full acoustic analysis on a segment [start_sec, end_sec] */
 AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, int sample_rate,
                                      double start_sec, double end_sec, double max_formant_hz);

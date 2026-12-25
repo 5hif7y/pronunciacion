@@ -87,6 +87,20 @@ typedef struct {
     int has_analysis;
     double last_anal_s, last_anal_e;
 
+    /* Guided L1 Calibration Wizard (0..7: /i/,/e/,/a/,/o/,/u/,/s/,F0min,F0max) */
+    int wiz_step;
+    int s_calibrated;
+    int f0_min_cal;
+    int f0_max_cal;
+
+    /* Recent L2 practice history (last 5 attempts for active target) */
+    double hist_score[5];
+    double hist_dm[5];
+    int hist_pass[5];
+    int hist_count;
+    int hist_lang;
+    int hist_target;
+
     char status_msg[256];
 } AppState;
 
@@ -172,6 +186,108 @@ static void on_audio_loaded(AppState *app) {
     snprintf(app->status_msg, sizeof(app->status_msg),
              "Audio: %.120s (%.2fs, %d Hz)", app->audio.file_name,
              app->audio.duration, app->audio.sample_rate);
+}
+
+static int auto_select_active(AppState *app) {
+    if (!app->has_audio) return 0;
+    double s = 0.0, e = 0.0;
+    if (dsp_find_active_segment(app->audio.samples, app->audio.num_frames,
+                                app->audio.sample_rate, &s, &e)) {
+        app->has_sel = 1;
+        app->sel_start = s;
+        app->sel_end = e;
+        app->has_analysis = 0;
+        refresh_analysis(app);
+        return 1;
+    }
+    return 0;
+}
+
+static void push_history(AppState *app, const JudgeResult *jr) {
+    if (app->hist_lang != app->target_lang || app->hist_target != app->target_idx) {
+        app->hist_count = 0;
+        app->hist_lang = app->target_lang;
+        app->hist_target = app->target_idx;
+    }
+    if (app->hist_count == 5) {
+        for (int i = 0; i < 4; i++) {
+            app->hist_score[i] = app->hist_score[i + 1];
+            app->hist_dm[i] = app->hist_dm[i + 1];
+            app->hist_pass[i] = app->hist_pass[i + 1];
+        }
+        app->hist_count = 4;
+    }
+    app->hist_score[app->hist_count] = jr->score_0_100;
+    app->hist_dm[app->hist_count] = jr->mahalanobis_dist;
+    app->hist_pass[app->hist_count] = jr->pass;
+    app->hist_count++;
+}
+
+static int apply_wizard_capture(AppState *app, int step) {
+    if (!app->has_analysis) {
+        snprintf(app->status_msg, sizeof(app->status_msg),
+                 "No hay segmento activo. Graba o selecciona el sonido primero.");
+        return 0;
+    }
+    const AcousticAnalysis *a = &app->last_analysis;
+    if (step >= 0 && step < 5) {
+        if (a->formants.count < 2) {
+            snprintf(app->status_msg, sizeof(app->status_msg),
+                     "No se detectaron formantes claros. Intenta sostener la vocal 0.5s.");
+            return 0;
+        }
+        phon_profile_set_l1_vowel_ex(&app->profile, step,
+                                     a->formants.freq[0], a->formants.freq[1],
+                                     a->formants.freq[2], a->formants.freq[3]);
+        if (a->pitch.voiced && a->pitch.f0_hz > 380.0) {
+            snprintf(app->status_msg, sizeof(app->status_msg),
+                     "Vocal capturada, pero F0=%.0f Hz es muy agudo (>380 Hz; evita falsete).",
+                     a->pitch.f0_hz);
+        } else {
+            static const char *VNAMES[5] = { "/i/", "/e/", "/a/", "/o/", "/u/" };
+            snprintf(app->status_msg, sizeof(app->status_msg),
+                     "Calibrada %s (rep %d): F1=%.0f F2=%.0f F3=%.0f Hz | VTL=%.1f cm",
+                     VNAMES[step], app->profile.l1_vowel_reps[step],
+                     app->profile.l1_f1[step], app->profile.l1_f2[step],
+                     app->profile.l1_f3[step], app->profile.vtl_cm);
+        }
+        return 1;
+    } else if (step == 5) {
+        if (a->moments.cog < 2000.0) {
+            snprintf(app->status_msg, sizeof(app->status_msg),
+                     "CoG muy bajo (%.0f Hz) para /s/. Sostene una 'sssss' clara.", a->moments.cog);
+            return 0;
+        }
+        app->profile.s_cog_hz = a->moments.cog;
+        app->s_calibrated = 1;
+        phon_profile_recompute(&app->profile);
+        snprintf(app->status_msg, sizeof(app->status_msg),
+                 "Calibrada /s/: CoG=%.0f Hz (beta=%.2f)",
+                 app->profile.s_cog_hz, app->profile.beta_sibilant);
+        return 1;
+    } else if (step == 6) {
+        if (!a->pitch.voiced) {
+            snprintf(app->status_msg, sizeof(app->status_msg), "No se detecto F0 sonoro para tono grave.");
+            return 0;
+        }
+        app->profile.f0_min_hz = a->pitch.f0_hz;
+        app->f0_min_cal = 1;
+        snprintf(app->status_msg, sizeof(app->status_msg), "F0 grave calibrado: %.1f Hz", app->profile.f0_min_hz);
+        return 1;
+    } else if (step == 7) {
+        if (!a->pitch.voiced) {
+            snprintf(app->status_msg, sizeof(app->status_msg), "No se detecto F0 sonoro para tono agudo.");
+            return 0;
+        }
+        app->profile.f0_max_hz = a->pitch.f0_hz;
+        app->f0_max_cal = 1;
+        snprintf(app->status_msg, sizeof(app->status_msg),
+                 "F0 agudo calibrado: %.1f Hz (rango %.1f st)",
+                 app->profile.f0_max_hz,
+                 phon_hz_to_semitones(app->profile.f0_max_hz, app->profile.f0_min_hz));
+        return 1;
+    }
+    return 0;
 }
 
 static void toggle_play(AppState *app) {
@@ -661,14 +777,23 @@ static void draw_frame(AppState *app) {
     draw_minimap(app, mr);
 
     /* Waveform controls */
-    int ctrl_w[9] = { 82, 74, 115, 65, 36, 36, 36, 36, 0 };
-    nui_ui_row(ui, 9, ctrl_w, 26);
+    int ctrl_w[10] = { 76, 70, 74, 108, 52, 32, 32, 32, 32, 0 };
+    nui_ui_row(ui, 10, ctrl_w, 26);
     if (nui_ui_button_ex(ui, audio_player_is_playing(app->player) ? "Pausa" : "Play", NUI_UI_BUTTON_PRIMARY, NULL)) {
         toggle_play(app);
     }
     if (nui_ui_button(ui, "Play Sel")) {
         if (app->has_audio && app->has_sel)
             audio_player_play(app->player, &app->audio, app->sel_start, app->sel_end);
+    }
+    if (nui_ui_button(ui, "Auto-Sel")) {
+        if (auto_select_active(app)) {
+            snprintf(app->status_msg, sizeof(app->status_msg),
+                     "VAD auto-seleccion: %.2fs -> %.2fs (%.0f ms)",
+                     app->sel_start, app->sel_end, (app->sel_end - app->sel_start) * 1000.0);
+        } else {
+            snprintf(app->status_msg, sizeof(app->status_msg), "VAD: no se detecto voz activa.");
+        }
     }
     if (nui_ui_button(ui, "Asignar [Ent]")) assign_selection(app);
     if (nui_ui_button(ui, "Fit")) { app->view_start = 0.0; app->view_end = get_dur(app); }
@@ -771,82 +896,58 @@ static void draw_frame(AppState *app) {
     nui_ui_end_scroll(ui);
     nui_ui_end_panel(ui);
 
-    /* ── Right Panel: Juez L2 | Sentences | IPA <-> Grapheme | Shortcuts ── */
+    /* ── Right Panel: Juez L2 | Calibracion L1 | Sentences | IPA <-> Grapheme | Shortcuts ── */
     nui_ui_begin_panel(ui, right_r, COL_BG_PANEL);
-    const char *rtabs[4] = { "Juez Fonetico L2", "Sentences", "IPA <-> Grapheme", "Shortcuts" };
-    nui_ui_tabs(ui, rtabs, 4, &app->right_tab);
+    const char *rtabs[5] = { "Juez L2", "Calibracion L1", "Sentences", "IPA <-> Grapheme", "Shortcuts" };
+    nui_ui_tabs(ui, rtabs, 5, &app->right_tab);
     nui_ui_space(ui, 4);
 
     if (app->right_tab == 0) {
-        /* 1. L1 Calibration bar */
-        char prof_lbl[160];
+        /* 1. L1 Profile summary & quick calibration buttons */
+        char prof_lbl[180];
         snprintf(prof_lbl, sizeof(prof_lbl),
-                 "Perfil L1 (%s): VTL=%.1f cm | alpha=%.3f | dF=%.0f Hz | /s/ CoG=%.0f Hz | F0=[%.0f..%.0f]",
-                 app->profile.calibrated ? "Calibrado" : "Ref. Bradlow 1995",
-                 app->profile.vtl_cm, app->profile.alpha_nearey, app->profile.formant_disp_hz,
+                 "Perfil L1 (%d/5 voc): VTL=%.1f cm | alpha=%.3f | maxF=%.0f Hz | /s/=%.0f Hz | F0=[%.0f..%.0f]",
+                 phon_profile_calibrated_vowel_count(&app->profile),
+                 app->profile.vtl_cm, app->profile.alpha_nearey, phon_profile_max_formant_hz(&app->profile),
                  app->profile.s_cog_hz, app->profile.f0_min_hz, app->profile.f0_max_hz);
         nui_ui_label_ex(ui, prof_lbl, app->font_small, COL_GREEN, NUI_UI_ALIGN_LEFT);
 
-        int cal_w[11] = { 48, 48, 48, 48, 48, 52, 54, 54, 56, 56, 0 };
-        nui_ui_row(ui, 11, cal_w, 24);
-        static const char *cal_btns[5] = { "L1 /i/", "L1 /e/", "L1 /a/", "L1 /o/", "L1 /u/" };
-        for (int v = 0; v < 5; v++) {
-            if (nui_ui_button(ui, cal_btns[v]) && app->has_analysis && app->last_analysis.formants.count >= 2) {
-                phon_profile_set_l1_vowel_ex(&app->profile, v,
-                                             app->last_analysis.formants.freq[0],
-                                             app->last_analysis.formants.freq[1],
-                                             app->last_analysis.formants.freq[2],
-                                             app->last_analysis.formants.freq[3]);
-                snprintf(app->status_msg, sizeof(app->status_msg), "Calibrada %s (rep %d: F1=%.0f F2=%.0f)",
-                         cal_btns[v], app->profile.l1_vowel_reps[v],
-                         app->profile.l1_f1[v], app->profile.l1_f2[v]);
-            }
-        }
-        if (nui_ui_button(ui, "L1 /s/") && app->has_analysis) {
-            app->profile.s_cog_hz = app->last_analysis.moments.cog;
-            phon_profile_recompute(&app->profile);
-        }
-        if (nui_ui_button(ui, "F0 min") && app->has_analysis && app->last_analysis.pitch.voiced) {
-            app->profile.f0_min_hz = app->last_analysis.pitch.f0_hz;
-        }
-        if (nui_ui_button(ui, "F0 max") && app->has_analysis && app->last_analysis.pitch.voiced) {
-            app->profile.f0_max_hz = app->last_analysis.pitch.f0_hz;
-        }
-        if (nui_ui_button(ui, "Guardar")) {
-            char *path = nui_wsi_show_save_file_dialog_ex(app->win, "Guardar perfil L1", "JSON (*.json)\0*.json\0", "json");
-            if (path) {
-                if (phon_profile_save_json(&app->profile, path) == 0)
-                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil guardado: %s", path);
-                nui_wsi_free(path);
-            }
-        }
-        if (nui_ui_button(ui, "Cargar")) {
-            char *path = nui_wsi_show_open_file_dialog(app->win, "Cargar perfil L1", "JSON (*.json)\0*.json\0");
-            if (path) {
-                if (phon_profile_load_json(&app->profile, path) == 0) {
-                    app->has_analysis = 0;
-                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil cargado: %s", path);
-                }
-                nui_wsi_free(path);
-            }
-        }
-        if (nui_ui_button(ui, "Reset")) phon_profile_init_default(&app->profile);
-
-        nui_ui_separator(ui);
-
-        /* 2. Target L2 selection */
+        /* 2. Target L2 selection + 1-click Record & Judge */
         const char *langs[2] = { "Chino Mandarin", "Aleman" };
-        int lang_w[2] = { 160, 0 };
-        nui_ui_row(ui, 2, lang_w, 26);
+        int lang_w[3] = { 145, 0, 155 };
+        nui_ui_row(ui, 3, lang_w, 26);
         if (nui_ui_select(ui, "lang_sel", langs, 2, &app->target_lang)) {
             app->target_idx = 0;
+            app->hist_count = 0;
         }
         int n_targets = phon_get_target_count((TargetLanguage)app->target_lang);
         const char *t_labels[32];
         for (int i = 0; i < n_targets && i < 32; i++) {
             t_labels[i] = phon_get_target((TargetLanguage)app->target_lang, i)->label;
         }
-        nui_ui_select(ui, "target_sel", t_labels, n_targets, &app->target_idx);
+        if (nui_ui_select(ui, "target_sel", t_labels, n_targets, &app->target_idx)) {
+            app->hist_count = 0;
+        }
+        if (nui_ui_button_ex(ui, "Grabar y Evaluar", NUI_UI_BUTTON_PRIMARY, NULL)) {
+            if (audio_record_mic(16000, 2.0, &app->audio) == 0) {
+                on_audio_loaded(app);
+                if (auto_select_active(app)) {
+                    const L2TargetNorm *t = phon_get_target((TargetLanguage)app->target_lang, app->target_idx);
+                    if (t) {
+                        JudgeResult jrec = phon_judge_production(&app->profile, t, &app->last_analysis);
+                        push_history(app, &jrec);
+                    }
+                    snprintf(app->status_msg, sizeof(app->status_msg),
+                             "Evaluado automaticamente (%.0f ms detectados)",
+                             (app->sel_end - app->sel_start) * 1000.0);
+                } else {
+                    snprintf(app->status_msg, sizeof(app->status_msg),
+                             "Grabacion completada pero no se detecto voz clara.");
+                }
+            } else {
+                snprintf(app->status_msg, sizeof(app->status_msg), "Error: no se pudo abrir el microfono");
+            }
+        }
 
         const L2TargetNorm *target = phon_get_target((TargetLanguage)app->target_lang, app->target_idx);
         JudgeResult jr = {0};
@@ -861,20 +962,40 @@ static void draw_frame(AppState *app) {
             char vot_str[24];
             if (a->vot_ms <= PRON_VOT_NA + 10.0) snprintf(vot_str, sizeof(vot_str), "N/A");
             else snprintf(vot_str, sizeof(vot_str), "%.1f", a->vot_ms);
-            snprintf(meas, sizeof(meas),
-                     "F1=%.0f F2=%.0f F3=%.0f F4=%.0f Hz (p=%d) | CoG=%.0f | F0=%.1f | VOT=%s | %.0f ms",
-                     a->formants.freq[0], a->formants.freq[1], a->formants.freq[2], a->formants.freq[3],
-                     a->formants.selected_lpc_order, a->moments.cog,
-                     a->pitch.voiced ? a->pitch.f0_hz : 0.0, vot_str, a->duration_ms);
+            if (target && target->pclass == PHONEME_VOWEL && jr.f2_prime_hz > 0.0) {
+                snprintf(meas, sizeof(meas),
+                         "F1=%.0f F2=%.0f F3=%.0f Hz (p=%d) | F2'=%.0f (Z3-Z2=%.1f Bk) | F0=%.0f | %.0f ms",
+                         a->formants.freq[0], a->formants.freq[1], a->formants.freq[2],
+                         a->formants.selected_lpc_order, jr.f2_prime_hz, jr.z3_minus_z2_bark,
+                         a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->duration_ms);
+            } else {
+                snprintf(meas, sizeof(meas),
+                         "F1=%.0f F2=%.0f F3=%.0f F4=%.0f Hz (p=%d) | CoG=%.0f | F0=%.1f | VOT=%s | %.0f ms",
+                         a->formants.freq[0], a->formants.freq[1], a->formants.freq[2], a->formants.freq[3],
+                         a->formants.selected_lpc_order, a->moments.cog,
+                         a->pitch.voiced ? a->pitch.f0_hz : 0.0, vot_str, a->duration_ms);
+            }
             nui_ui_label_ex(ui, meas, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
 
-            int vw[3] = { 90, 120, 0 };
+            int vw[3] = { 90, 110, 0 };
             nui_ui_row(ui, 3, vw, 24);
             nui_ui_badge(ui, jr.pass ? "APROBADO" : "AJUSTAR", jr.pass ? COL_GREEN : COL_RED);
             nui_ui_progress(ui, (float)(jr.score_0_100 / 100.0), jr.pass ? COL_GREEN : COL_ACCENT);
             nui_ui_label_ex(ui, jr.feedback, app->font_small, COL_TEXT, NUI_UI_ALIGN_LEFT);
         } else {
-            nui_ui_label_dim(ui, "Selecciona una region en la forma de onda para analizar formantes, CoG, F0 y VOT.");
+            nui_ui_label_dim(ui, "Usa [Grabar y Evaluar] o selecciona una region en la forma de onda.");
+        }
+
+        /* Recent practice history strip */
+        if (app->hist_count > 0) {
+            char hbuf[256] = "Historial reciente: ";
+            for (int i = 0; i < app->hist_count; i++) {
+                char item[48];
+                snprintf(item, sizeof(item), "%s#%d: %.0f%% (D=%.1f)",
+                         i > 0 ? "  |  " : "", i + 1, app->hist_score[i], app->hist_dm[i]);
+                strncat(hbuf, item, sizeof(hbuf) - strlen(hbuf) - 1);
+            }
+            nui_ui_label_ex(ui, hbuf, app->font_small, COL_TEXT_DIM, NUI_UI_ALIGN_LEFT);
         }
 
         /* 4. F1-F2 Vowel Triangle Plot or Chao Tone Contour Plot */
@@ -886,6 +1007,131 @@ static void draw_frame(AppState *app) {
             draw_vowel_plot(app, plot_r, target, &jr);
         }
     } else if (app->right_tab == 1) {
+        /* ── Guided L1 Calibration Wizard (8 steps) ── */
+        static const char *WIZ_TITLES[8] = {
+            "1/8 Vocal /i/", "2/8 Vocal /e/", "3/8 Vocal /a/", "4/8 Vocal /o/",
+            "5/8 Vocal /u/", "6/8 Fricativa /s/", "7/8 Tono F0 grave", "8/8 Tono F0 agudo"
+        };
+        static const char *WIZ_PROMPTS[8] = {
+            "Deci 'pi' o 'si' sosteniendo la /i/ clara (contexto bilabial/alveolar).",
+            "Deci 'pe' o 'te' sosteniendo la /e/ clara.",
+            "Deci 'pa' o 'ta' sosteniendo la /a/ clara.",
+            "Deci 'po' o 'to' sosteniendo la /o/ clara.",
+            "Deci 'pu' o 'tu' sosteniendo la /u/ clara.",
+            "Sostene una /s/ espanola nitida ('sssss') durante ~1 segundo.",
+            "Deci una /a/ en tu tono comodo mas GRAVE (sin forzar ni voz rota).",
+            "Deci una /a/ en tu tono comodo mas AGUDO (sin pasar a falsete)."
+        };
+
+        int done_steps = phon_profile_calibrated_vowel_count(&app->profile)
+                       + (app->s_calibrated ? 1 : 0)
+                       + (app->f0_min_cal ? 1 : 0)
+                       + (app->f0_max_cal ? 1 : 0);
+
+        int pw[2] = { 180, 0 };
+        nui_ui_row(ui, 2, pw, 22);
+        char p_txt[64];
+        snprintf(p_txt, sizeof(p_txt), "Progreso L1: %d / 8 pasos", done_steps);
+        nui_ui_label_ex(ui, p_txt, app->font_small, COL_GREEN, NUI_UI_ALIGN_LEFT);
+        nui_ui_progress(ui, (float)done_steps / 8.0f, COL_GREEN);
+
+        char stats[180];
+        snprintf(stats, sizeof(stats),
+                 "VTL=%.2f cm | alpha=%.3f | maxF=%.0f Hz | F0 span=%.1f st | /s/=%.0f Hz",
+                 app->profile.vtl_cm, app->profile.alpha_nearey, phon_profile_max_formant_hz(&app->profile),
+                 phon_hz_to_semitones(app->profile.f0_max_hz, app->profile.f0_min_hz),
+                 app->profile.s_cog_hz);
+        nui_ui_label_ex(ui, stats, app->font_small, COL_BLUE, NUI_UI_ALIGN_LEFT);
+        nui_ui_separator(ui);
+
+        /* Active step prompt & controls */
+        nui_ui_label_ex(ui, WIZ_TITLES[app->wiz_step], app->font_reg, COL_ACCENT, NUI_UI_ALIGN_LEFT);
+        nui_ui_label_ex(ui, WIZ_PROMPTS[app->wiz_step], app->font_small, COL_TEXT, NUI_UI_ALIGN_LEFT);
+
+        int bw[5] = { 165, 115, 72, 72, 0 };
+        nui_ui_row(ui, 5, bw, 28);
+        if (nui_ui_button_ex(ui, "Grabar y Capturar", NUI_UI_BUTTON_PRIMARY, NULL)) {
+            if (audio_record_mic(16000, 2.0, &app->audio) == 0) {
+                on_audio_loaded(app);
+                if (auto_select_active(app) && apply_wizard_capture(app, app->wiz_step)) {
+                    if (app->wiz_step < 7) app->wiz_step++;
+                }
+            } else {
+                snprintf(app->status_msg, sizeof(app->status_msg), "Error: no se pudo abrir el microfono");
+            }
+        }
+        if (nui_ui_button(ui, "Usar Seleccion")) {
+            if (apply_wizard_capture(app, app->wiz_step) && app->wiz_step < 7) app->wiz_step++;
+        }
+        if (nui_ui_button(ui, "< Ant")) {
+            if (app->wiz_step > 0) app->wiz_step--;
+        }
+        if (nui_ui_button(ui, "Sig >")) {
+            if (app->wiz_step < 7) app->wiz_step++;
+        }
+        if (nui_ui_button(ui, "Guardar JSON")) {
+            if (phon_profile_save_json(&app->profile, "speaker_profile.json") == 0)
+                snprintf(app->status_msg, sizeof(app->status_msg), "Perfil guardado en speaker_profile.json");
+        }
+
+        int bw2[3] = { 120, 120, 0 };
+        nui_ui_row(ui, 3, bw2, 24);
+        if (nui_ui_button(ui, "Guardar como...")) {
+            char *path = nui_wsi_show_save_file_dialog_ex(app->win, "Guardar perfil L1", "JSON (*.json)\0*.json\0", "json");
+            if (path) {
+                if (phon_profile_save_json(&app->profile, path) == 0)
+                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil guardado: %s", path);
+                nui_wsi_free(path);
+            }
+        }
+        if (nui_ui_button(ui, "Cargar Perfil")) {
+            char *path = nui_wsi_show_open_file_dialog(app->win, "Cargar perfil L1", "JSON (*.json)\0*.json\0");
+            if (path) {
+                if (phon_profile_load_json(&app->profile, path) == 0) {
+                    app->has_analysis = 0;
+                    snprintf(app->status_msg, sizeof(app->status_msg), "Perfil cargado: %s", path);
+                }
+                nui_wsi_free(path);
+            }
+        }
+        if (nui_ui_button_ex(ui, "Reset Perfil", NUI_UI_BUTTON_DANGER, NULL)) {
+            phon_profile_init_default(&app->profile);
+            app->s_calibrated = app->f0_min_cal = app->f0_max_cal = 0;
+            app->wiz_step = 0;
+            app->has_analysis = 0;
+        }
+
+        nui_ui_separator(ui);
+
+        /* Step selector table (click any step to re-record or add repetitions) */
+        for (int s = 0; s < 8; s++) {
+            nui_ui_push_id_int(ui, 8000 + s);
+            int sw[2] = { 155, 0 };
+            nui_ui_row(ui, 2, sw, 22);
+            int is_done = (s < 5) ? app->profile.l1_vowel_set[s]
+                                  : (s == 5 ? app->s_calibrated : (s == 6 ? app->f0_min_cal : app->f0_max_cal));
+            char slbl[64];
+            snprintf(slbl, sizeof(slbl), "%s %s", is_done ? "[OK]" : "[  ]", WIZ_TITLES[s]);
+            if (nui_ui_selectable(ui, slbl, s == app->wiz_step)) {
+                app->wiz_step = s;
+            }
+            char val[128];
+            if (s < 5) {
+                snprintf(val, sizeof(val), "F1=%.0f F2=%.0f F3=%.0f Hz (reps=%d)",
+                         app->profile.l1_f1[s], app->profile.l1_f2[s],
+                         app->profile.l1_f3[s], app->profile.l1_vowel_reps[s]);
+            } else if (s == 5) {
+                snprintf(val, sizeof(val), "CoG=%.0f Hz (beta=%.2f)",
+                         app->profile.s_cog_hz, app->profile.beta_sibilant);
+            } else if (s == 6) {
+                snprintf(val, sizeof(val), "F0 min=%.1f Hz", app->profile.f0_min_hz);
+            } else {
+                snprintf(val, sizeof(val), "F0 max=%.1f Hz", app->profile.f0_max_hz);
+            }
+            nui_ui_label_ex(ui, val, app->font_small, is_done ? COL_GREEN : COL_TEXT_DIM, NUI_UI_ALIGN_LEFT);
+            nui_ui_pop_id(ui);
+        }
+    } else if (app->right_tab == 2) {
         nui_ui_label_dim(ui, "Click en un separador para dividir o unir oraciones:");
         if (nui_ui_button(ui, "Re-detectar por puntuacion")) align_redetect_breaks(&app->proj);
         nui_ui_space(ui, 6);
@@ -912,7 +1158,7 @@ static void draw_frame(AppState *app) {
                 nui_ui_pop_id(ui);
             }
         }
-    } else if (app->right_tab == 2) {
+    } else if (app->right_tab == 3) {
         if (app->selected_word < 0 || app->selected_word >= app->proj.word_count) {
             nui_ui_label_dim(ui, "Selecciona una palabra en la lista izquierda para editar IPA <-> Grafema.");
         } else {
@@ -1007,12 +1253,14 @@ int main(int argc, char **argv) {
 
     align_project_init(&app.proj);
     phon_profile_init_default(&app.profile);
+    int loaded_saved_prof = (phon_profile_load_json(&app.profile, "speaker_profile.json") == 0);
 
     app.trans_buf = nui_gapbuf_create(1024);
     const char *sample = "papa pepe pipi popo pupu. nǚ hē shī xī. müde schön ich ach.";
     nui_gapbuf_set_text(app.trans_buf, sample, strlen(sample));
     align_sync_words(&app.proj, sample);
-    snprintf(app.status_msg, sizeof(app.status_msg), "Listo · C11 + libnativegui");
+    snprintf(app.status_msg, sizeof(app.status_msg), "%s",
+             loaded_saved_prof ? "Perfil cargado (speaker_profile.json)" : "Listo · C11 + libnativegui");
 
     if (argc > 1 && audio_load_file(argv[1], &app.audio) == 0) {
         on_audio_loaded(&app);
