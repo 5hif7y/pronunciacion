@@ -72,10 +72,33 @@ Referencias bibliográficas ordenadas por tema, incluyendo **DOI verificados** p
   - DOI: [`10.1017/S0025100303001208`](https://doi.org/10.1017/S0025100303001208)
 - **Gao, Y., Ding, H., & Birkholz, P. (2020).** An acoustic comparison of German tense and lax vowels produced by German native speakers and Mandarin Chinese learners. *The Journal of the Acoustical Society of America*, 148(1), EL60–EL66.
   - DOI: [`10.1121/10.0001628`](https://doi.org/10.1121/10.0001628)
+- **Zee, E., & Lee, W.-S. (2001).** An acoustical analysis of the vowels in Beijing Mandarin. *Proc. Eurospeech 2001*, 643–646.
+  - DOI: [`10.21437/Eurospeech.2001-169`](https://doi.org/10.21437/Eurospeech.2001-169)
+- **Svantesson, J.-O. (1983).** Acoustic analysis of Chinese fricatives and affricates. *Working Papers*, 25, 195–211, Department of Linguistics, Lund University.
+- **Lee, W.-S. (2008).** The articulation of the coronal sounds in the Peking dialect. *Proc. 8th International Seminar on Speech Production (ISSP 2008)*, 109–112.
+- **Li, S., & Gu, W. (2015).** Acoustic analysis of Mandarin affricates. *Proc. INTERSPEECH 2015*.
+- **Li, F., Edwards, J., & Beckman, M. E. (2009).** Contrast and covert contrast: The phonetic development of voiceless sibilant fricatives in English and Japanese toddlers. *Journal of Phonetics*, 37(1), 111–124.
+- **Hamann, S. (2002).** Postalveolar fricatives in Slavic languages as retroflexes. *UiL OTS Working Papers*.
+- **Mayr, R., & Escudero, P. (2010).** Explaining individual variation in L2 perception: Rounded vowels in English learners of German. *Bilingualism: Language and Cognition*, 13(3), 279–297.
 
 ---
 
-## 6. Repositorios de Referencia Técnica Clonados Localmente
+## 6. Pitch, Síntesis de Formantes, Normalización Cross-Lingüística y Benchmarks
+
+- **Chao, Y. R. (1930).** ə sistəm əv "toun-letəz" [A system of tone-letters]. *Le Maître Phonétique*, 45, 24–27.
+- **Boersma, P. (1993).** Accurate short-term analysis of the fundamental frequency and the harmonics-to-noise ratio of a sampled sound. *Proceedings of the Institute of Phonetic Sciences of the University of Amsterdam*, 17, 97–110.
+- **Klatt, D. H. (1980).** Software for a cascade/parallel formant synthesizer. *The Journal of the Acoustical Society of America*, 67(3), 971–995.
+  - DOI: [`10.1121/1.383940`](https://doi.org/10.1121/1.383940)
+- **Story, B. H. (2005).** Synergistic modes of vocal tract articulation for American English vowels. *The Journal of the Acoustical Society of America*, 118(6), 3834–3859.
+- **Morrison, G. S., & Nearey, T. M. (2006).** A cross-language vowel normalisation procedure. *Canadian Acoustics*, 34(3), 94–95.
+- **Hillenbrand, J., Getty, L. A., Clark, M. J., & Wheeler, K. (1995).** Acoustic characteristics of American English vowels. *The Journal of the Acoustical Society of America*, 97(5), 3099–3111.
+- **Badin, P., & Fant, G. (1989).** Fricative production modelling: Aerodynamic and acoustic data. *Proc. EUROSPEECH '89*, 2023–2026.
+  - DOI: [`10.21437/Eurospeech.1989-174`](https://doi.org/10.21437/Eurospeech.1989-174)
+- **Kiritani, S., Hirose, H., & Fujisaki, H. (Eds.) (1997).** *Speech Production and Language: In Honor of Osamu Fujimura.* Mouton de Gruyter. *(Incluye Fant: LF-model revisited; Pierrehumbert: Intonation & voice source; Halle & Stevens: Postalveolar fricatives of Polish; Perkell & Cohen: Vowel target variation.)*
+
+---
+
+## 7. Repositorios de Referencia Técnica Clonados Localmente
 
 - **Praat / Parselmouth:** `https://github.com/YannickJadoul/Parselmouth` (algoritmos de Burg para formantes, pitch por autocorrelación, momentos espectrales).
 - **NumPy / SciPy:** `https://github.com/numpy/numpy`, `https://github.com/scipy/scipy` (referencia puntual de rutinas DSP/álgebra lineal para portear lo necesario a C11).
