@@ -1,0 +1,199 @@
+# Resumen Técnico de la Bibliografía Digerida
+
+Síntesis consolidada de ecuaciones verificadas, tablas numéricas de referencia, algoritmos implementables en C11, advertencias físicas/estadísticas e implicancias directas para [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) y [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c), extraída de los **21 textos distintos** incorporados en `refs/biblio/` (18 leídos completos + 3 libros escaneados inspeccionados en sus capítulos/fórmulas núcleo).
+
+---
+
+## Inventario de textos digeridos
+
+| Grupo | Textos leídos / inspeccionados | Estado |
+|---|---|---|
+| **Acústica física y fuente–filtro** | Fant (1960/1970); Stevens (1998/2000); Chiba & Kajiyama (1941/1958) | Fant completo (328 pp.); Stevens y Chiba & Kajiyama: núcleos verificados (resto en [`textos-adeudados.md`](file:///home/shifty/DEV/pronunciacion/docs/textos-adeudados.md)) |
+| **VTL, perturbación e inversión** | Fitch (1997); Schroeder (1967); Mermelstein (1967); Story (2005) | 4/4 completos |
+| **Normalización y escalas** | Lobanov (1971); Nearey (1978); Traunmüller (1990); Eide & Gish (1996); Wakita (1977); Adank et al. (2004); Barreda & Nearey (2018) | 6/6 papers completos; Nearey (1978) Secs. 3.1 y 4.1 verificadas |
+| **Lenguas L1/L2, tonos y locus** | Chao (1930); Bradlow (1995); Pätzold & Simpson (1997); Strange et al. (1996); Mayr & Escudero (2010); Gao et al. (2020); Sussman et al. (1993) | 7/7 completos |
+
+*(Nota: se deduplicaron 3 archivos idénticos/variantes presentes en la carpeta: `barreda2018.pdf` = `2018_Barreda_Nearey.pdf`, `uK7p...pdf` = `mermelstein1967.pdf` y `chao1930-original.pdf` = escaneo original de `chao1930.pdf`.)*
+
+---
+
+## 1. Modelo Fuente–Filtro, Perturbación y Acústica del Tracto Vocal
+
+*Fuentes: Fant (1960/1970), Stevens (1998/2000), Chiba & Kajiyama (1941/1958), Schroeder (1967), Mermelstein (1967).*
+
+### 1.1 Ecuaciones base del modelo fuente–filtro (Fant 1960)
+
+- **Constantes físicas en el tracto vocal ($35\text{–}37\,^\circ\text{C}$):** $c = 35\,300\text{ cm/s}$ (Fant) a $35\,400\text{ cm/s}$ (Stevens), $\rho c \approx 40.0\text{ dyne}\cdot\text{s/cm}^3$.
+- **Espectro vocálico todo-polos:**
+  $$|P(f)| = |U(f)|\,|H(f)|\,|R(f)|, \qquad H(s) \approx \frac{K_G\,K_{rg}(s)}{\prod_{n=1}^{g}(1 - s/s_n)(1 - s/s_n^*)}$$
+  con $s_n = -\pi B_n + j 2\pi F_n$, donde $B_n = -\sigma_n/\pi$ es el ancho de banda a $-3\text{ dB}$.
+- **Pendiente combinada fuente + radiación:** La fuente glotal cae a $-12\text{ dB/oct}$ arriba de $100\text{ Hz}$ y la radiación labial sube a $+6\text{ dB/oct}$, dejando una pendiente neta de **$-6\text{ dB/oct}$** (que justifica físicamente el pre-énfasis $1 - \alpha z^{-1}$ en `src/dsp.c`).
+- **Factor de corrección de polos superiores $k_{rg}(f)$** (con $f_1 = c/(4 l_{\text{tot}})$ y $x = f/f_1$):
+  $$20\log_{10} k_{r4}(f) = 0.54\,x^2 + 0.00143\,x^4\text{ dB}, \qquad 20\log_{10} k_{r3}(f) = 0.72\,x^2 + 0.0033\,x^4\text{ dB}$$
+- **Condición de fusión de picos espectrales:** Dos formantes adyacentes se funden en un único máximo FFT cuando $|F_{n+1} - F_n| \le B$ (frecuente en `/u, o, a/` para $F_1\text{–}F_2$ y en `/i, y/` para $F_2\text{–}F_3$), aunque sus polos LPC permanezcan separados si el orden es suficiente.
+- **Impedancia de radiación y corrección de extremo labial:**
+  $$l_0 = 0.8\sqrt{\frac{A_0}{\pi}}\text{ cm} \quad (\text{Fant}), \qquad \Delta L = \frac{8a}{3\pi} \approx 0.849\,a \quad (\text{Flanagan/Mermelstein})$$
+
+### 1.2 Rangos fisiológicos de formantes y anchos de banda (Fant 1960, Tablas 2.31-1, 2.34-1 y §A.12)
+
+| Parámetro | Hombres adultos | Mujeres adultas | Notas de filtrado para `src/dsp.c` |
+|---|---|---|---|
+| $F_1$ | $150\text{–}850\text{ Hz}$ | $\sim +17\%$ promedio | Piso físico por paredes vibrantes: $F_1 \ge 150\text{ Hz}$ |
+| $F_2$ | $500\text{–}2500\text{ Hz}$ | $\sim +17\%$ promedio | No uniforme: faringe masculina $+25\%$ vs. boca $+10\%$ |
+| $F_3$ | $1500\text{–}3500\text{ Hz}$ | $\sim +17\%$ promedio | Cae $\sim 250\text{–}300\text{ Hz}$ en vocales anteriores redondeadas |
+| $F_4$ | $2500\text{–}4500\text{ Hz}$ | $\sim +17\%$ promedio | Muy estable frente a postura lingual; útil para VTL |
+| $B_1, B_2$ | $30\text{–}100\text{ Hz}$ (típ. $40\text{–}125$) | — | Rechazar raíces LPC con $B < 20\text{ Hz}$ o $B > 350\text{–}400\text{ Hz}$ |
+| $B_3, B_4$ | $40\text{–}200\text{ Hz}$ (típ. $75\text{–}250$) | — | Vocales redondeadas tienen $B_3$ menor (menor radiación) |
+
+### 1.3 Teoría de perturbación y reglas físicas de feedback articulatorio
+
+- **Ley de perturbación de primer orden (Schroeder 1967; Mermelstein 1967; Chiba & Kajiyama 1941; Stevens 1998):**
+  Expandiendo el log-área en serie de Fourier coseno $\log A(x) = \log A_0 + \sum_{m=1}^{\infty} a_m \cos(m\pi x / L)$ ($x=0$ glotis, $x=L$ labios):
+  $$\frac{\delta f_n}{f_n} = -\frac{1}{2}\,a_{2n-1} \qquad (n = 1, 2, 3, \dots)$$
+  - **Regla nodo/antinodo:** Una constricción ($\delta A < 0$) en un **máximo de presión** (nodo de velocidad) **sube** $f_n$; en un **máximo de velocidad de volumen** (nodo de presión) **baja** $f_n$.
+  - **Labios ($x = L$):** $\cos[(2n-1)\pi] = -1$ para todo $n$. Redondear/protruir los labios ($\delta A(L) < 0$, aumentando $l_1/A_1$) **baja todos los formantes simultáneamente**.
+  - **Efecto diferencial en vocales anteriores (`/i/ \to /y/`, `/e/ \to /ø/`):** Fant (Tabla 2.33-4) y Stevens (Fig. 6.20, p. 292) demuestran que al redondear `/i/`, **$F_3$ cae primero y con mayor sensibilidad** ($5.6\%$ por $0.5\text{ cm}$ labial en `[i]`, bajando de $\sim 2.8\text{ kHz}$ a $\sim 2.1\text{ kHz}$), acercándose a $F_2$. Por ello, un $F_3$ alto en `/y, ø/` diagnostica específicamente **falta de protrusión/redondeamiento labial**, no retracción lingual.
+  - **No-unicidad / compensación articulatoria:** Los coeficientes pares $a_{2n}$ no afectan los formantes a primer orden (solo los ceros de admitancia con labios cerrados, inobservables en habla normal). Por tanto, un mismo $(F_1, F_2, F_3)$ puede lograrse con distintas combinaciones de longitud de tracto y postura lingual (Mermelstein 1967, Fig. 6).
+
+### 1.4 Modos sinérgicos del tracto vocal (Story 2005)
+
+A partir de MRI 3D (6 hablantes, 11 vocales del inglés), PCA sobre diámetros equivalentes $D(i,j) = \sqrt{\frac{4}{\pi}A(i,j)}$ descompone el tracto en:
+$$A(i, j) = \frac{\pi}{4}\left(\Omega(i) + \sum_{k=1}^{3} q_k(j)\,\phi_k(i)\right)^2$$
+- **$\phi_1$ y $\phi_2$ explican el $83\%\text{–}91.7\%$ de la varianza** (con $\phi_3$: $90.5\%\text{–}97.3\%$) y son altamente invariantes entre hablantes y sexos ($\bar{R}_1 = 0.94$, $\bar{R}_2 = 0.91$).
+- **$\Omega(i)$ (forma media del tracto)** es más idiosincrática ($\bar{R} = 0.71$) y controla sobre todo **$F_3$ en adelante**, dejando $(F_1, F_2)$ en posición neutra. Esto valida asignar un **peso reducido a $F_3$ en vocales no redondeadas** ($\sim 0.35$) y reservar peso alto ($0.7\text{–}1.0$) para vocales anteriores redondeadas (`/yː, ʏ, øː, œ, y/`).
+- **Mapeo casi biyectivo $(q_1, q_2) \leftrightarrow (F_1, F_2)$ para feedback acoplado:**
+  - Eje $\phi_1$ (`[i] ↔ [ɑ, ɔ]`): $u_1 = (z_1 - z_2)/\sqrt{2}$ (subir/adelantar lengua vs. bajar/retraer).
+  - Eje $\phi_2$ (`[u, ʊ] ↔ [æ]`): $u_2 = (z_1 + z_2)/\sqrt{2}$ (cerrar/proyectar labios y elevar dorso posterior vs. abrir boca).
+- **Límite de ondas planas:** La ecuación de Webster 1D vale por debajo de $\sim 4\text{–}5\text{ kHz}$ (modos transversales arriba de $\sim 5.7\text{ kHz}$).
+
+### 1.5 Acústica de fricativas y oclusivas (Fant 1960, §2.6 y §A.22)
+
+- **Descarga aerodinámica de oclusivas (VOT):** Con glotis abierta (pulmones acoplados, $V \approx 4000\text{ cm}^3$), el tiempo de descarga $T_T = \frac{\rho V}{P_0 A_0}\sqrt{\frac{2 p_0}{\rho}} \approx 130\text{ ms}$ sostiene turbulencia durante **$\sim 50\text{–}70\text{ ms}$** (oclusivas aspiradas `/pʰ tʰ kʰ/` en mandarín y alemán, con $F_1$ sobreamortiguado $B_1 \approx 240\text{ Hz}$ durante la aspiración). Con glotis cerrada ($V \approx 70\text{ cm}^3$), decae en $\sim 5\text{ ms}$.
+- **Espectros de fricativas (más allá del CoG único):**
+
+| Clase | Pico principal de ruido | Corte / ceros distintivos |
+|---|---|---|
+| Dental/alveolar `[s]` | $6000\text{–}9000\text{ Hz}$ ($\lambda/2$ canal frontal) | Corte pasa-altos en $2.5\text{–}3.5\text{ kHz}$ (cero $\lambda/4$); redondeamiento labial lo baja hasta $3.5\text{ kHz}$ |
+| Retrofleja `[ʂ]` | $F_3 \approx 1650\text{–}1900\text{ Hz}$ (ruso; $\sim 2.0\text{–}3.4\text{ kHz}$ mandarín) | Cero bajo ($\sim 950\text{ Hz}$) |
+| Alveolo-palatal `[ɕ]` | Doble pico $F_3$ ($2.4\text{–}2.7\text{ kHz}$) + $F_4$ ($3.0\text{–}3.3\text{ kHz}$) | Espectro plano $1.5\text{–}8.0\text{ kHz}$ |
+| Velar `[x]` | Pico único en $F_2$ ($1.2\text{–}1.4\text{ kHz}$) | Ceros en $1.8\text{–}2.0\text{ kHz}$ y $4.0\text{–}4.2\text{ kHz}$ |
+
+---
+
+## 2. Longitud del Tracto Vocal (VTL) y Normalización de Hablante
+
+*Fuentes: Fitch (1997), Lobanov (1971), Nearey (1978), Wakita (1977), Eide & Gish (1996), Adank et al. (2004), Barreda & Nearey (2018), Traunmüller (1990), Chiba & Kajiyama (1941).*
+
+### 2.1 Estimación de VTL ($\hat{L}$)
+
+- **Dispersión formántica de Fitch (1997):**
+  $$D_f = \frac{1}{N - 1}\sum_{i=1}^{N-1}(F_{i+1} - F_i) = \frac{F_N - F_1}{N - 1}, \qquad \hat{L} = \frac{c}{2 D_f}$$
+  ($r = -0.922$ con VTL real). **Hallazgo crítico sobre nuestro código actual:** con $N=3$ (`F1..F3`), la suma telescópica cancela $F_2$ por completo ($D_f = (F_3 - F_1)/2$). Para estabilizar `vtl_cm` en `src/phonetics.c`, conviene incluir $F_4$ (y $F_5$ si es confiable) o reemplazar por mínimos cuadrados del modelo de tubo uniforme $F_n \approx (2n-1)\frac{c}{4L}$:
+  $$\hat{L}_{\text{LS}} = \frac{c}{4}\cdot\frac{\sum_{n=1}^{N}(2n - 1)^2}{\sum_{n=1}^{N}(2n - 1)\,F_n}$$
+- **Variación intra-hablante de VTL:** En un mismo hablante, la longitud efectiva varía $\sim 2\text{–}3\text{ cm}$ ($\pm 5\%$ en formantes) entre vocales estiradas (`[i, e]`: $16.5\text{ cm}$) y redondeadas (`[u]`: $19.1\text{–}19.5\text{ cm}$, Fant 1960; Wakita 1977; Story 2005). Por ello:
+  1. Estimar VTL promediando sobre las 5 vocales L1 (o sobre las no redondeadas `/i, e, a/`).
+  2. **Nunca normalizar por VTL instantáneo de cada token de prueba** (como Wakita 1977): destruiría la elongación labial que justamente queremos medir en `/y, ø, u/`.
+- **Asimetría anatómica hombre/mujer:** Mujeres tienen tracto $\sim 13\%\text{–}15\%$ más corto (Chiba & Kajiyama 1941: $0.87\times$; Wakita 1977: $15.5\text{ vs }17.8\text{ cm}$), pero la faringe masculina es $+25\%$ más larga mientras la boca es solo $+10\%$ más larga (Fant 1960; Chiba & Kajiyama 1941), generando pequeñas desviaciones del escalado uniforme puro.
+
+### 2.2 Comparativa de normalizadores vocálicos: por qué Nearey-2 (`CLIH`) es óptimo para nuestra app
+
+> **Aclaración terminológica:** En la tesis original de Nearey (1978), `CLIH` = 1 parámetro compartido (= **Nearey-2** en Adank 2004 y `src/phonetics.c`) y `CLIH2` = 1 parámetro por formante (= **Nearey-1** en Adank 2004).
+
+| Método | Fórmula | Rendimiento clasificación (Adank 2004 / Nearey 1978) | Veredicto para nuestra calibración L1 (5 vocales, 1–3 rep.) |
+|---|---|---|---|
+| **Nearey-2 (`CLIH`, sin $F_0$)** | $G_{vk} - \bar{G}_s \iff \hat{F}_k = \alpha_s F_k^{\text{ref}}$ | $87.7\text{–}90.3\%$ (Nearey); error RMS $< 1\%$ incluso con datos faltantes (Barreda & Nearey 2018) | **ÓPTIMO (mantener como principal).** Libre de sesgo de inventario bajo regresión OLS; preserva periferalidad y no sobrenormaliza. |
+| **Nearey-1 (`CLIH2`, por formante)** | $G_{vk} - \bar{G}_{ks} \iff \hat{F}_k = \alpha_{ks} F_k^{\text{ref}}$ | $89.9\text{–}92.9\%$ (Nearey); $90\text{–}91\%$ (Adank; género $49\%$) | **Opcional avanzado** solo si el usuario graba $\ge 3$ repeticiones por vocal (absorbe asimetría boca/faringe). |
+| **Lobanov (z-score)** | $(F_k - \mu_k)/\sigma_k$ | $92\text{–}93\%$ con inventario completo (Adank), pero **5–20% error RMS en $\hat{\sigma}_k$** con pocas muestras (Barreda & Nearey 2018) | **NO usar como juez con 5 vocales / 1 rep.** Produce sobrenormalización severa (traza de Pillai $0.072$ vs $0.0087$ en Nearey-2) y sesgo cross-lingüístico. |
+| **Escalas puras (Bark/Mel/ERB)** | $z = f_{\text{aud}}(F)$ | $80\text{–}82\%$ (Adank; retiene $80\%$ variación de género) | **No normalizan anatomía solas.** Útiles *después* de proyectar con Nearey-2 para medir distancias perceptuales. |
+| **Syrdal & Gopal ($B_1-B_0, B_3-B_2$)** | Diferencias en Bark | $69\text{–}70\%$ (Adank) | Solo como **chequeo diagnóstico auxiliar** (umbrales de Stevens p. 288: $B_1-B_0 \le 3\text{ Bark}$ altas; $B_3-B_2 \le 3\text{ Bark}$ anteriores). |
+
+- **Regla de oro (Adank 2004; Barreda & Nearey 2018):** **Nunca incluir $F_0$** en el factor de escala de formantes (el $F_0$ depende de la laringe, no de la VTL). Nuestra implementación actual en `src/phonetics.c` ya cumple esto y equivale exactamente al estimador OLS libre de sesgo de inventario de Barreda & Nearey (2018):
+  $$\hat{\psi}_s = \frac{1}{|O|}\sum_{(v,k) \in O} \left(\ln F_{vk}^{\text{user}} - \ln F_{vk}^{\text{ref,L1}}\right), \qquad \alpha_s = \exp(\hat{\psi}_s)$$
+- **Piso empírico de variabilidad intra-hablante (Barreda & Nearey 2018, Apéndice):**
+  $$\sigma_{\text{rep}}(F) = 0.423 \cdot F^{0.662}\text{ Hz}$$
+  ($18.5\text{ Hz}$ a $300\text{ Hz}$; $41.0\text{ Hz}$ a $1000\text{ Hz}$; $75.2\text{ Hz}$ a $2500\text{ Hz}$). Sirve como piso realista para no exigir tolerancias `sd_f*_bark` más estrechas que la variabilidad natural del propio hablante.
+- **Filtrado robusto de $F_3$ y *warping* no lineal (Eide & Gish 1996; Wakita 1977):** $F_3$ puede fluctuar hasta $\sim 298\text{ Hz}$ entre tramas en voces agudas. Filtrar tramas por alta sonoridad ($p_v > 0.8$), $F_1 > 400\text{ Hz}$ y rango fisiológico adaptativo ($2000 < F_3 < 3600\text{ Hz}$), usando siempre la **mediana**. El *warping* no lineal $f' = k_s^{3f/8000} f$ modela el menor escalado de $F_1$ en vocales cerradas (resonador de Helmholtz).
+
+### 2.3 Escala Bark verificada (Traunmüller 1990)
+
+$$z = \frac{26.81\,f}{1960 + f} - 0.53 \iff f = 1960\,\frac{z + 0.53}{26.28 - z}, \qquad B(z) = \frac{df}{dz} = \frac{52548}{z^2 - 52.56 z + 690.39}$$
+- Precisión: **$\pm 0.05\text{ Bark}$** en $0.2\text{–}6.7\text{ kHz}$ (cubre todos los formantes vocálicos). `phon_hz_to_bark` y `phon_bark_to_hz` en `src/phonetics.c` son **exactas**.
+- Solo si se convierten fricativas $> 6.7\text{ kHz}$ ($z > 20.1\text{ Bark}$) a Bark, agregar la corrección de extremo superior: $z' = z + 0.22(z - 20.1)$ (no aplicar la corrección inferior $z < 2.0$, que reproduce un artefacto de redondeo de Zwicker 1961).
+
+---
+
+## 3. Normas Acústicas por Lengua, Tonos y Coarticulación
+
+*Fuentes: Bradlow (1995), Pätzold & Simpson (1997), Gao et al. (2020), Mayr & Escudero (2010), Strange et al. (1996), Chao (1930), Sussman et al. (1993).*
+
+### 3.1 Español L1 y sesgo de "base de articulación" (Bradlow 1995)
+
+**Vocales del español (Madrid, CVCV, hombres, Tabla I):**
+
+| Vocal | $F_1$ (DE) Hz | $F_2$ (DE) Hz | $\text{CV}$ empírico (Tabla III) |
+|---|---:|---:|---|
+| `/i/` | 286 (6) | 2147 (131) | Español CVCV: $\text{CV}(F_1) = 6.5\%$, $\text{CV}(F_2) = 9.4\%$ |
+| `/e/` | 458 (42) | 1814 (131) | Media geométrica 5 vocales: $\text{GM}(F_1) \approx 419\text{ Hz}$, $\text{GM}(F_2) \approx 1397\text{ Hz}$ |
+| `/a/` | 638 (36) | 1353 (84) | |
+| `/o/` | 460 (19) | 1019 (99) | |
+| `/u/` | 322 (20) | 992 (121) | |
+
+- **Advertencia crítica:** Las mismas 5 vocales `/i, e, a, o, u/` difieren entre lenguas por su *base de articulación* (p. ej., `/e, o/` españoles son más abiertos que `/eː, oː/` alemanes). Por eso `alpha_nearey` debe calcularse comparando las 5 vocales L1 del usuario contra las **5 vocales de referencia del mismo idioma L1** (español) y del mismo sexo/talla de referencia que las normas L2, nunca contra el promedio del inventario completo de la L2.
+
+### 3.2 Alemán L2: Normas completas (Kiel Corpus, Pätzold & Simpson 1997) y contraste tenso/laxo (Gao et al. 2020)
+
+**Normas de referencia del alemán estándar — Medianas (Hz) y $\hat{\sigma} \approx (uq - lq)/1.349$ derivable de Tabla 2a/2b (Pätzold & Simpson 1997) + ratios de duración $DR$ y distancia $SD$ (Gao et al. 2020):**
+
+| Vocal (IPA) | Hombres $F_1 / F_2 / F_3$ (Hz) | Mujeres $F_1 / F_2 / F_3$ (Hz) | $DR = D_t/D_l$ nativo (Gao) | $SD$ nativo Bark (Gao) | Clave diagnóstica |
+|---|---|---|---|---|---|
+| `iː` / `ɪ` | `290 / 1986 / 2493` vs `343 / 1803 / 2483` | `329 / 2316 / 2796` vs `391 / 2136 / 2867` | **2.31** | ~2.08 | Calidad + duración |
+| `yː` / `ʏ` | `310 / 1505 / 2205` vs `374 / 1431 / 2284` | `342 / 1667 / 2585` vs `406 / 1612 / 2631` | **2.27** | ~1.50 | **$\Delta F_3 \approx -250\text{ a }-300\text{ Hz}$** (redondeo) |
+| `eː` / `ɛ` | `372 / 1879 / 2486` vs `498 / 1639 / 2451` | `431 / 2241 / 2871` vs `592 / 1944 / 2867` | **2.13** | ~2.02 | `/eː/` muy cerrado (estricto en $F_1$) |
+| `øː` / `œ` | `375 / 1458 / 2220` vs `437 / 1504 / 2179` | `434 / 1646 / 2573` vs `509 / 1767 / 2640` | **2.23** | ~1.33 | **$\Delta F_3 \approx -260\text{ a }-300\text{ Hz}$**; alta confusión L2 |
+| `aː` / `a` | `639 / 1225 / 2477` vs `608 / 1309 / 2466` | `779 / 1347 / 2785` vs `751 / 1460 / 2841` | **2.45** | ~0.87 | **Dominado por duración** ($DD \approx 145\text{ ms}$) |
+| `oː` / `ɔ` | `380 / 907 / 2415` vs `506 / 1060 / 2415` | `438 / 953 / 2835` vs `573 / 1174 / 2825` | **2.21** | ~2.86 | **$F_2(\text{o:}) < F_2(\text{u:})$** en ambos sexos |
+| `uː` / `ʊ` | `309 / 961 / 2366` vs `382 / 1058 / 2363` | `350 / 1048 / 2760` vs `450 / 1184 / 2749` | **2.23** | ~2.53 | Calidad + duración |
+| `ə` / `ɐ` | `370 / 1521 / 2368` vs `503 / 1372 / 2430` | `420 / 1746 / 2811` vs `590 / 1608 / 2829` | — | — | `/ə/` es cerrado (cerca de `/eː/`), no central-bajo |
+| Diptongos (`±20 ms`) | `aɪ`: 594/1332→459/1636; `aʊ`: 566/1059→438/967; `ɔʏ`: 477/1046→398/1440 | `aɪ`: 721/1527→499/2006; `aʊ`: 707/1198→456/1068; `ɔʏ`: 550/1210→430/1781 | — | — | Muestrear a $+20\text{ ms}$ y $-20\text{ ms}$ de bordes |
+
+- **Relación inversa duración–calidad (Gao et al. 2020):** En alemán nativo, las vocales altas/medias se distinguen fuertemente por calidad espectral ($SD = 1.3\text{–}2.9\text{ Bark}$) + duración ($DR \approx 2.13\text{–}2.31$), mientras `/aː-a/` depende casi exclusivamente de la duración ($DR = 2.45$, $SD = 0.87\text{ Bark}$). Los aprendices L2 tienden a sub-diferenciar la calidad en `/yː-ʏ/` y `/øː-œ/` y depender solo de duración.
+- **Efectos de contexto consonántico e individualidad (Strange et al. 1996; Mayr & Escudero 2010):**
+  - 11/14 vocales alemanas cambian su asimilación perceptual según el contexto (hasta $-47\%$ en `/ɪ/` en `[g-k]` vs `[b-p]`). **Calibrar y evaluar inicialmente en contextos bilabiales/alveolares (`/bVt/`, `/dVt/`)** antes de pasar a velares (`/gVk/`).
+  - La mera inmersión sin entrenamiento explícito no mejora las vocales redondeadas (Mayr & Escudero: principiantes 50% vs avanzados 59%, n.s. $p=0.514$). Usar el espacio L1 real del usuario para detectar qué vocales L2 caen en escenario *New* (asimilación de categoría única) y focalizar el feedback.
+
+### 3.3 Escala tonal continua de Chao (Chao 1930)
+
+- Divide el rango ordinario de habla $[F_{0,\min}, F_{0,\max}]$ (excluyendo extremos emocionales; en práctica percentiles $P_5$ y $P_{95}$) en 4 intervalos iguales (5 niveles $1\text{–}5$):
+  $$T(f) = 1 + 4 \cdot \frac{\ln(f / F_{0,\min})}{\ln(F_{0,\max} / F_{0,\min})}, \qquad T \in [1, 5]$$
+- **Referencia pedagógica de Chao:** $2\text{ semitonos}$ por paso ($8\text{ semitonos}$ totales $\implies F_{0,\max}/F_{0,\min} = 2^{8/12} \approx 1.587$). Usar $8\text{ st}$ como piso de rango operativo si la calibración L1 en vocales aisladas arroja un rango demasiado plano.
+- **Advertencia Mandarín Tono 3 (`214`):** El mínimo (`1`) suele presentar voz *creaky*/glotalizada donde el tracker de $F_0$ salta una octava hacia abajo; aplicar filtro de saltos de octava antes de proyectar a $T(f)$.
+
+### 3.4 Ecuaciones de Locus para punto de articulación de oclusivas (Sussman et al. 1993)
+
+$$F_{2,\text{onset}} = k \cdot F_{2,\text{vowel}} + c$$
+donde $F_{2,\text{onset}}$ se mide en el **primer pulso glotal** tras el *burst* y $F_{2,\text{vowel}}$ en el núcleo estable ($60\text{–}120\text{ ms}$ después).
+
+| Punto de articulación | Pendiente $k$ (rango / media 5 lenguas) | Intercepto $c$ Hz (rango / media) | Notas |
+|---|---|---|---|
+| **Labial `[b]`** | $0.63\text{–}0.87$ (media **0.76**) | $106\text{–}487$ (media **240**) | Alta coarticulación, intercepto bajo |
+| **Dental/alveolar `[d]`** | $0.25\text{–}0.50$ (media **0.36**) | $857\text{–}1425$ (media **1152**) | Mínima coarticulación, intercepto alto |
+| **Retrofleja `[ɖ]` (urdu)** | **0.44** | **1070** ($\Delta c \approx +213\text{ Hz}$ vs dental) | Misma pendiente que dental, intercepto más alto |
+| **Velar `[g]`** | $0.87\text{–}0.99$ (media **0.88**) | $212\text{–}559$ (media **402**) | Separar contexto anterior vs. posterior si hay palatalización |
+
+- **Escala por hablante:** $k$ es adimensional (invariante a VTL); $c$ escala linealmente con $\alpha_{\text{Nearey}}$.
+- **Limitación:** En oclusivas sordas aspiradas (VOT largo), gran parte de la transición ocurre durante la aspiración; combinar con momentos espectrales del *burst* (Forrest et al. 1988).
+
+---
+
+## 4. Hoja de Ruta Técnica para el Código C11
+
+Mejoras concretas y priorizadas derivadas directamente de la bibliografía leída:
+
+| Prioridad | Archivo | Cambio concreto | Respaldo bibliográfico |
+|---|---|---|---|
+| **1 (Alta)** | [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) | **Selector multi-orden LPC Burg ($p \in \{10, 12, 14\}$)** sobre el 60% central ($20\%\text{–}80\%$) eligiendo $p^* = \arg\min_p \sqrt{\sigma_{F_1}^2 + \sigma_{F_2}^2 + \sigma_{F_3}^2}$ + filtro fisiológico de anchos de banda ($B_1,B_2 \in [20, 350]\text{ Hz}$, $B_3 \in [30, 400]\text{ Hz}$) + **mediana** de $F_3$ en tramas $p_v > 0.8$. | Gao et al. (2020); Fant (1960); Eide & Gish (1996); Wakita (1977) |
+| **2 (Alta)** | [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) | **Techo formántico adaptativo (`max_formant_hz`)**: $5000\text{ Hz}$ para $\text{VTL} \ge 16\text{ cm}$ (hombres) y $5500\text{ Hz}$ para $\text{VTL} < 16\text{ cm}$ (mujeres/niños). | Fitch (1997); Story (2005); Pätzold & Simpson (1997) |
+| **3 (Alta)** | [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c) | **Actualizar normas alemanas** con Kiel Corpus completo (16 monoptongos + 3 diptongos, $\hat{\sigma} = \text{IQR}/1.349$), respetando $F_2(\text{o:}) < F_2(\text{u:})$, `/ə/` cerrado, peso alto de $F_3$ en `/yː, ʏ, øː, œ/` y peso bajo ($\sim 0.35$) en no redondeadas; añadir **puntuación bimodal calidad + duración ($DR$)** (especialmente `/aː-a/`). | Pätzold & Simpson (1997); Gao et al. (2020); Story (2005); Fant (1960) |
+| **4 (Alta)** | [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c) | **Mejorar estimación de `vtl_cm`**: incorporar $F_4$ y ajustar por mínimos cuadrados $\hat{L}_{\text{LS}} = \frac{c}{4}\frac{\sum(2n-1)^2}{\sum(2n-1)F_n}$ para evitar la cancelación telescópica de $F_2$. Mantener **Nearey-2 (`alpha_nearey`, sin $F_0$)** anclado estrictamente a las 5 vocales L1 (Bradlow 1995), permitiendo múltiples repeticiones por vocal. | Fitch (1997); Barreda & Nearey (2018); Bradlow (1995); Adank et al. (2004) |
+| **5 (Media)** | [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c) | **Feedback articulatorio acoplado en ejes sinérgicos $(\phi_1, \phi_2)$ + regla labial en $F_3$**: proyectar $(z_1, z_2)$ en $u_1 = (z_1-z_2)/\sqrt{2}$, $u_2 = (z_1+z_2)/\sqrt{2}$, y usar $z_3$ alto para indicar específicamente "protruir/redondear labios". Verificar `sd_f*_bark` contra el piso $\sigma_{\text{rep}}(F) = 0.423 F^{0.662}$. | Story (2005); Schroeder (1967); Fant (1960); Barreda & Nearey (2018) |
+| **6 (Media)** | [`src/dsp.c`](file:///home/shifty/DEV/pronunciacion/src/dsp.c) & [`src/phonetics.c`](file:///home/shifty/DEV/pronunciacion/src/phonetics.c) | **Contorno tonal dinámico de Chao** ($F_0(t) \to T(\tau) \in [1,5]$ con filtro de octava y piso de 8 st) y **métricas extra de consonantes**: $F_{2,\text{onset}}$ (ecuaciones de locus), pico frontal y razón energía $<4\text{ kHz}$ vs $>4\text{ kHz}$ en fricativas, y muestreo $\pm 20\text{ ms}$ en diptongos. | Chao (1930); Sussman et al. (1993); Fant (1960); Pätzold & Simpson (1997) |
