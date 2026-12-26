@@ -22,8 +22,8 @@ Registro vivo de:
 - [x] **Morrison, G. S., & Nearey, T. M. (2006).** *A cross-language vowel normalisation procedure.* Canadian Acoustics 34(3), 94–95.
 - [x] **Klatt, D. H. (1980).** *Software for a cascade/parallel formant synthesizer.* JASA 67(3), 971–995. *(Leído completo; sintetizador cascada/paralelo implementado en `src/synth.c`.)*
 - [x] **Hillenbrand, J. et al. (1995).** *Acoustic characteristics of American English vowels.* JASA 97(5), 3099–3111. *(Leído completo; Tabla V usada como benchmark en `tests/test_dsp_phonetics.c`.)*
-- [ ] **Corpus cuantitativo de fricativas del alemán (`/ç, x/`)** (ej. Jassem 1968 / Jannedy & Weirich 2017): `Jongman (2000)` cubre solo inglés y `Badin & Fant (1989)` solo francés (`f, s, ʃ`), así que `ref_cog_hz` y `ref_peak_hz` de `/ç, x/` siguen pendientes de validación empírica en corpus alemán.
-- [ ] **Martínez Celdrán, E., & Fernández Planas, A. M. (2007/2013), Caps. 2 y 4** *(o corpus español con $F_3$ y $F_4$)*: el PDF `27422_Manual de fonetica espanola.pdf` resultó ser solo una muestra editorial del Cap. 1 (pp. 13–30); siguen pendientes valores empíricos de $F_3/F_4$ del español (Bradlow 1995 solo publica $F_1/F_2$).
+- [x] **Jannedy, S., & Weirich, M. (2014, 2017)** (*Lab. Phonology* / *JASA*): análisis acústico de `/ç, x/` en alemán (CoG `/ç/` 3–5 kHz, pico 2.5–4 kHz vs `/x/` CoG <2.5 kHz, pico 1–2.5 kHz) y coeficientes espectrales **DCT-II (`dct1_slope`, `dct2_curv`)** integrados en `src/dsp.c` y `src/phonetics.c`.
+- [x] **Quilis, A., & Esgueva, M. (1983)** (*Realización de los fonemas vocálicos españoles en posición fonética normal*): promedios masculinos de $F_3$ del español (`/i/` 2950, `/e/` 2750, `/a/` 2450, `/o/` 2450, `/u/` 2280 Hz) integrados en `REF_ES_F3` (`src/phonetics.c`); $F_4$ documentado como anatómico del hablante ($\sim 7c/4L$).
 
 ### Prioridad MEDIA (complementos de referencia y validación)
 

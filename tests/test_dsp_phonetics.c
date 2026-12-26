@@ -561,6 +561,30 @@ static void test_visc_and_phrase_evaluation(void) {
            pe->passed_count, ne, pe->mean_score_0_100);
     assert(ne == 2 && pe->passed_count == 2 && pe->mean_score_0_100 > 80.0);
 
+    /* 5. Acoustic CTC forced alignment (ctc_align_words_acoustic) on concatenated "müde schön" */
+    AlignProject ap_ctc;
+    align_project_init(&ap_ctc);
+    align_sync_words(&ap_ctc, "müde schön");
+    int n_ctc = ctc_align_words_acoustic(phrase_wav, tot, sr, ap_ctc.words, ap_ctc.word_count);
+    printf("       Acoustic CTC aligned %d words: w0=[%.2f..%.2f], w1=[%.2f..%.2f]\n",
+           n_ctc, ap_ctc.words[0].start_time, ap_ctc.words[0].end_time,
+           ap_ctc.words[1].start_time, ap_ctc.words[1].end_time);
+    assert(n_ctc == 2 && ap_ctc.words[0].has_time && ap_ctc.words[1].has_time);
+    assert(ap_ctc.words[0].end_time <= ap_ctc.words[1].start_time + 0.04);
+
+    /* 6. Jannedy & Weirich (2017) DCT-II C1 slope: low-freq (/x/) > 0 vs high-freq (/ç/) < 0 */
+    float low_sig[2048], hi_sig[2048];
+    for (int i = 0; i < 2048; i++) {
+        double t = (double)i / (double)sr;
+        low_sig[i] = (float)sin(2.0 * M_PI * 1200.0 * t);
+        hi_sig[i]  = (float)sin(2.0 * M_PI * 5500.0 * t);
+    }
+    SpectralMoments sm_lo = dsp_spectral_moments(low_sig, 2048, sr, 300.0, 7500.0);
+    SpectralMoments sm_hi = dsp_spectral_moments(hi_sig, 2048, sr, 300.0, 7500.0);
+    printf("       DCT-II C1 slope: 1200Hz=%.2f (>0) vs 5500Hz=%.2f (<0)\n",
+           sm_lo.dct1_slope, sm_hi.dct1_slope);
+    assert(sm_lo.dct1_slope > 0.0 && sm_hi.dct1_slope < 0.0);
+
     free(pe);
     free(phrase_wav);
     audio_free(&by);

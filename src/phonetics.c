@@ -5,13 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Reference Spanish male anchor vowels: F1 & F2 verified from Bradlow (1995, JASA 97(3), Table I)
- * Order: 0=/i/, 1=/e/, 2=/a/, 3=/o/, 4=/u/
- * TODO(biblio): Bradlow (1995) solo reporta F1 y F2 del español. Verificar F3 y F4 de referencia
- * del español con un corpus acustico completo (ej. Martinez Celdran / Quilis) [docs/textos-adeudados.md]. */
+/* Reference Spanish male anchor vowels:
+ * - F1 & F2 from Bradlow (1995, JASA 97(3), Table I)
+ * - F3 from Quilis & Esgueva (1983, male Castilian averages: /i/ 2950, /e/ 2750, /a/ 2450, /o/ 2450, /u/ 2280 Hz)
+ * - F4 is speaker-anatomical (~7c/4L for VTL ~17.5 cm; not phonologically tabulated in Quilis / Martinez Celdran)
+ * Order: 0=/i/, 1=/e/, 2=/a/, 3=/o/, 4=/u/ */
 static const double REF_ES_F1[5] = { 286.0,  458.0,  638.0,  460.0,  322.0 };
 static const double REF_ES_F2[5] = {2147.0, 1814.0, 1353.0, 1019.0,  992.0 };
-static const double REF_ES_F3[5] = {2950.0, 2550.0, 2500.0, 2450.0, 2350.0 };
+static const double REF_ES_F3[5] = {2950.0, 2750.0, 2450.0, 2450.0, 2280.0 };
 static const double REF_ES_F4[5] = {3700.0, 3550.0, 3500.0, 3450.0, 3400.0 };
 
 /* CoG reference for alveolar /s/ verified against Jongman et al. (2000) (M1=6133 global, ~7000 W2, peak=6839 Hz) */
@@ -105,10 +106,10 @@ static const L2TargetNorm MANDARIN_TARGETS[] = {
 /* Built-in German L2 targets:
  * 16 monophthongs + 3 diphthongs verified from Kiel Corpus (Patzold & Simpson 1997, Table 2a male medians)
  * + tense/lax bimodal duration contrasts from Gao et al. (2020) (DR = 2.13..2.45; /a:-a/ duration-dominated).
- * Fricative source physics (/ç, x/ wall sources) verified with Shadle (1991); VOT with Lisker & Abramson (1964).
- * Note: F2(o:) = 907 Hz < F2(u:) = 961 Hz and /ə/ is close (F1 = 370 Hz) per Patzold & Simpson (1997).
- * TODO(biblio): Validar momentos M1..M4 especificos de /ç/ y /x/ en corpus aleman (Jongman 2000 cubre solo ingles)
- * con Badin (1989) o corpus de fricativas alemanas [docs/textos-adeudados.md #3]. */
+ * Fricative source physics (/ç, x/ wall sources) verified with Shadle (1991) and Jannedy & Weirich (2014, 2017)
+ * (CoG + peak + DCT-II C1 spectral slope: /ç/ peak 2.5-4 kHz / CoG 3-5 kHz vs /x/ peak 1-2.5 kHz / CoG <2.5 kHz).
+ * VOT ranges validated with Lisker & Abramson (1964).
+ * Note: F2(o:) = 907 Hz < F2(u:) = 961 Hz and /ə/ is close (F1 = 370 Hz) per Patzold & Simpson (1997). */
 static const L2TargetNorm GERMAN_TARGETS[] = {
     {
         .ipa = "yː", .label = "Aleman /yː/ (ü tensa larga)", .example = "müde / fühlen",
@@ -846,8 +847,8 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, M3_Bk=%.2f.",
-                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz, obs->moments_bark.skewness);
+                     "Fricativa en rango! CoG=%.0f Hz (obj %.0f), pico=%.0f Hz, DCT1=%.1f.",
+                     obs->moments.cog, res.pred_cog_hz, obs->moments.peak_hz, obs->moments.dct1_slope);
         } else if (diff_cog > 0.0) {
             snprintf(res.feedback, sizeof(res.feedback),
                      is_wall

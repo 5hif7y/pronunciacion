@@ -1,6 +1,7 @@
 #include "nui.h"
 #include "align_model.h"
 #include "audio_io.h"
+#include "ctc_align.h"
 #include "dsp.h"
 #include "phonetics.h"
 #include "synth.h"
@@ -224,11 +225,16 @@ static void on_audio_loaded(AppState *app) {
              app->audio.duration, app->audio.sample_rate);
 }
 
-/* Auto-align transcription words across detected speech islands (VAD energy segmentation).
- * TODO(ml): Conectar posteriors de modelo acustico ONNX/wav2vec2 a ctc_forced_align()
- * para alineacion fonemica neural; actualmente usa segmentacion energetica multi-isla. */
+/* Auto-align transcription words using built-in C11 acoustic CTC Viterbi forced alignment
+ * (ctc_align_words_acoustic -> ctc_forced_align), with VAD multi-island fallback for very short clips. */
 static int auto_align_words_energy(AppState *app) {
     if (!app->has_audio || app->proj.word_count <= 0) return 0;
+
+    int n_ctc = ctc_align_words_acoustic(app->audio.samples, app->audio.num_frames,
+                                         app->audio.sample_rate,
+                                         app->proj.words, app->proj.word_count);
+    if (n_ctc > 0) return n_ctc;
+
     double is_s[64], is_e[64];
     int n_is = dsp_find_speech_islands(app->audio.samples, app->audio.num_frames,
                                        app->audio.sample_rate, is_s, is_e, 64);
@@ -1458,7 +1464,7 @@ static void draw_frame(AppState *app) {
     }
     if (nui_ui_button(ui, "Auto-Alinear")) {
         int n_al = auto_align_words_energy(app);
-        if (n_al > 0) snprintf(app->status_msg, sizeof(app->status_msg), "Auto-alineadas %d palabras por energia VAD", n_al);
+        if (n_al > 0) snprintf(app->status_msg, sizeof(app->status_msg), "Auto-alineadas %d palabras (CTC Viterbi acustico)", n_al);
         else snprintf(app->status_msg, sizeof(app->status_msg), "Auto-Alinear: carga audio y escribe palabras primero.");
     }
     if (nui_ui_button(ui, "Asignar [Ent]")) assign_selection(app);

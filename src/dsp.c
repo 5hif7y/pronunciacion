@@ -130,8 +130,8 @@ static void dsp_window_hamming(double *x, size_t n) {
  *   40 ms Hamming windows averaged across the central 60% (20%-80%) to exclude
  *   fricative-vowel transition W4 (which drops M1 by 2-3 kHz) and reduce spectral variance.
  * - M1..M4 computed on linear power spectrum; peak_hz computed with 98% pre-emphasis (Jongman 2000).
- * TODO(biblio): Validar momentos espectrales en el burst de oclusivas sordas con
- * Forrest et al. (1988) [docs/textos-adeudados.md #1]. */
+ * - DCT-II C1/C2 computed on log-power spectrum (Jannedy & Weirich 2014, 2017) for /ç, x, ʃ/ slope/curvature.
+ * - Stop-burst moments (Forrest et al. 1988) are implemented in dsp_stop_burst_moments(). */
 SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_rate,
                                      double min_hz, double max_hz) {
     SpectralMoments res;
@@ -262,6 +262,29 @@ SpectralMoments dsp_spectral_moments(const float *samples, size_t n, int sample_
             double sd4 = sd3 * res.std_dev;
             res.skewness = m3 / sd3;
             res.kurtosis = m4 / sd4 - 3.0;
+        }
+
+        /* DCT-II C1 (spectral slope) and C2 (curvature) on log-power spectrum (Jannedy & Weirich 2017) */
+        size_t k_start = 0, k_end = 0;
+        for (size_t k = 1; k <= half; k++) {
+            double f = (double)k * df;
+            if (f >= min_hz && f <= max_hz) {
+                if (k_start == 0) k_start = k;
+                k_end = k;
+            }
+        }
+        if (k_start > 0 && k_end > k_start) {
+            size_t nb = k_end - k_start + 1;
+            double c1 = 0.0, c2 = 0.0;
+            for (size_t i = 0; i < nb; i++) {
+                double p = avg_pow[k_start + i] / (double)n_frames;
+                double ldb = 10.0 * log10(p + 1e-20);
+                double ang = M_PI * ((double)i + 0.5) / (double)nb;
+                c1 += ldb * cos(ang);
+                c2 += ldb * cos(2.0 * ang);
+            }
+            res.dct1_slope = (2.0 / (double)nb) * c1;
+            res.dct2_curv  = (2.0 / (double)nb) * c2;
         }
     }
 

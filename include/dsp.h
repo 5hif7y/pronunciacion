@@ -23,6 +23,8 @@ typedef struct {
     double kurtosis;              /* M4: Excess spectral kurtosis */
     double peak_hz;               /* Main spectral peak frequency (Hz) (Fant 1960) */
     double energy_ratio_low_high; /* Energy ratio (<4 kHz vs >4 kHz) in dB */
+    double dct1_slope;            /* DCT-II C1 spectral slope (dB): >0 falling (/x/), <0 rising (/ç,s/) (Jannedy & Weirich 2017) */
+    double dct2_curv;             /* DCT-II C2 spectral curvature (dB) (Jannedy & Weirich 2017) */
 } SpectralMoments;
 
 typedef struct {

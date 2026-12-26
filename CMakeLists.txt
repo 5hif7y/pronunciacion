@@ -48,6 +48,18 @@ target_link_libraries(pron_core PUBLIC
     ${PRON_AUDIO_LIBS}
 )
 
+# Optional ONNX Runtime C API detection for neural wav2vec2/MMS CTC posteriors
+find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_c_api.h PATH_SUFFIXES onnxruntime onnxruntime/core/session)
+find_library(ONNXRUNTIME_LIB NAMES onnxruntime)
+if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIB)
+    message(STATUS "ONNX Runtime found: enabling neural CTC posterior support (${ONNXRUNTIME_LIB})")
+    target_compile_definitions(pron_core PUBLIC PRON_HAS_ONNXRUNTIME=1)
+    target_include_directories(pron_core PUBLIC ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(pron_core PUBLIC ${ONNXRUNTIME_LIB})
+else()
+    message(STATUS "ONNX Runtime not found: using built-in C11 acoustic CTC forced aligner")
+endif()
+
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(pron_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
