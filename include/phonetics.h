@@ -2,6 +2,7 @@
 #define PRON_PHONETICS_H
 
 #include "dsp.h"
+#include "align_model.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -99,6 +100,12 @@ typedef struct {
     double f2_prime_hz;       /* Effective F2' (integrates F2 & F3 when Z3 - Z2 < 3.5 Bark) */
     double z3_minus_z2_bark;  /* Spectral distance Z3 - Z2 in Bark */
 
+    /* VISC: Vowel Inherent Spectral Change (20% -> 80%, Strange & Bohn 1998; Hillenbrand 1995) */
+    double visc_df1_bark;     /* Z1(80%) - Z1(20%) */
+    double visc_df2_bark;     /* Z2(80%) - Z2(20%) */
+    double visc_glide_bark;   /* Trajectory length sqrt(dZ1^2 + dZ2^2) in Bark */
+    int visc_excess_diphthong;/* 1 if a monophthong target glides excessively (>1.45 Bark) */
+
     /* Tone contour projection in Chao [1..5] for visualization */
     double chao_obs[PRON_CONTOUR_POINTS];
     int chao_valid[PRON_CONTOUR_POINTS];
@@ -148,6 +155,42 @@ const L2TargetNorm *phon_get_target(TargetLanguage lang, int index);
 JudgeResult phon_judge_production(const SpeakerProfile *profile,
                                   const L2TargetNorm *target,
                                   const AcousticAnalysis *obs);
+
+/* Resolve an L2 target from a word's IPA or orthography/Pinyin.
+ * For Mandarin Pinyin with tone marks/digits, optionally sets *out_tone_target. */
+const L2TargetNorm *phon_find_target_by_ipa(TargetLanguage lang, const char *ipa);
+const L2TargetNorm *phon_match_word_target(TargetLanguage lang, const char *word_text,
+                                           const char *word_ipa,
+                                           const L2TargetNorm **out_tone_target);
+
+#define PRON_MAX_PHRASE_WORDS 64
+
+typedef struct {
+    int word_idx;
+    int evaluated;
+    const L2TargetNorm *target;
+    const L2TargetNorm *tone_target;
+    JudgeResult judge;
+    int has_tone_judge;
+    JudgeResult tone_judge;
+    double combined_score;
+    int combined_pass;
+} WordEvalResult;
+
+typedef struct {
+    WordEvalResult items[PRON_MAX_PHRASE_WORDS];
+    int count;
+    int evaluated_count;
+    int passed_count;
+    double mean_score_0_100;
+    int worst_item_idx; /* index into items[], -1 if none */
+} PhraseEvalResult;
+
+/* Evaluate an entire aligned phrase word by word against L2 targets */
+int phon_evaluate_phrase(const SpeakerProfile *profile, TargetLanguage lang,
+                         const float *samples, size_t num_frames, int sample_rate,
+                         const AlignWord *words, int word_count,
+                         PhraseEvalResult *out);
 
 #ifdef __cplusplus
 }

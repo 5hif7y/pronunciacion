@@ -129,6 +129,10 @@ typedef struct {
     int live_chao_valid[LIVE_TRAIL_MAX];
     int live_chao_count;
 
+    /* Full-phrase word-by-word evaluation (heap-allocated to keep stack small) */
+    PhraseEvalResult *phrase_eval;
+    int has_phrase_eval;
+
     char status_msg[256];
 } AppState;
 
@@ -211,6 +215,7 @@ static void on_audio_loaded(AppState *app) {
     app->view_end = app->audio.duration;
     app->has_sel = 0;
     app->has_analysis = 0;
+    app->has_phrase_eval = 0;
     snprintf(app->proj.file_name, sizeof(app->proj.file_name), "%s", app->audio.file_name);
     app->proj.duration = app->audio.duration;
     app->proj.sample_rate = app->audio.sample_rate;
@@ -640,6 +645,15 @@ static void draw_waveform(AppState *app, NuiUiRect r) {
         if (x2 < r.x || x1 > r.x + r.w) continue;
         nui_gfx_fill_rect_blend(app->win, x1, r.y, x2 - x1, r.h - 24, WORD_FILLS[i % 6]);
         nui_gfx_draw_rect(app->win, x1, r.y, x2 - x1, r.h - 24, WORD_BORDERS[i % 6]);
+        if (app->has_phrase_eval && app->phrase_eval) {
+            for (int k = 0; k < app->phrase_eval->count; k++) {
+                if (app->phrase_eval->items[k].word_idx == i && app->phrase_eval->items[k].evaluated) {
+                    uint32_t sc = app->phrase_eval->items[k].combined_pass ? COL_GREEN : COL_RED;
+                    nui_gfx_fill_rect(app->win, x1 + 1, r.y + 1, (x2 - x1 > 2) ? (x2 - x1 - 2) : 1, 4, sc);
+                    break;
+                }
+            }
+        }
         if (x2 - x1 > 20) {
             nui_gfx_draw_text_utf8(app->win, app->font_small, x1 + 3, r.y + r.h - 40, w->text, WORD_BORDERS[i % 6]);
         }
@@ -1031,6 +1045,19 @@ static void draw_vowel_plot(AppState *app, NuiUiRect r, const L2TargetNorm *targ
                 nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, ax1, ay1, 1.5f, COL_RED);
                 nui_gfx_draw_line_aa(app->win, (float)tx, (float)ty, ax2, ay2, 1.5f, COL_RED);
             }
+        }
+        /* VISC 20% -> 50% -> 80% trajectory overlay when significant spectral movement occurs */
+        if (app->last_analysis.formants_20.count >= 2 && app->last_analysis.formants_80.count >= 2 &&
+            jr && jr->visc_glide_bark > 0.25) {
+            double x20 = px + ((f2_max - app->last_analysis.formants_20.freq[1]) / (f2_max - f2_min)) * (double)pw;
+            double y20 = py + ((app->last_analysis.formants_20.freq[0] - f1_min) / (f1_max - f1_min)) * (double)ph;
+            double x80 = px + ((f2_max - app->last_analysis.formants_80.freq[1]) / (f2_max - f2_min)) * (double)pw;
+            double y80 = py + ((app->last_analysis.formants_80.freq[0] - f1_min) / (f1_max - f1_min)) * (double)ph;
+            uint32_t visc_c = jr->visc_excess_diphthong ? COL_ORANGE : 0xA04A9EFFu;
+            nui_gfx_draw_line_aa(app->win, (float)x20, (float)y20, (float)ox, (float)oy, 1.8f, visc_c);
+            nui_gfx_draw_line_aa(app->win, (float)ox, (float)oy, (float)x80, (float)y80, 1.8f, visc_c);
+            nui_gfx_fill_circle(app->win, (int)round(x20), (int)round(y20), 3, visc_c);
+            nui_gfx_fill_circle(app->win, (int)round(x80), (int)round(y80), 3, visc_c);
         }
         nui_gfx_fill_circle(app->win, ox, oy, 6, vc);
         nui_gfx_draw_text_utf8(app->win, app->font_small, ox + 8, oy - 7, "TU VOZ", vc);
@@ -1576,8 +1603,8 @@ static void draw_frame(AppState *app) {
         }
 
         const L2TargetNorm *target = phon_get_target((TargetLanguage)app->target_lang, app->target_idx);
-        int act_w[3] = { 125, 145, 0 };
-        nui_ui_row(ui, 3, act_w, 26);
+        int act_w[4] = { 112, 134, 112, 0 };
+        nui_ui_row(ui, 4, act_w, 26);
         if (nui_ui_button(ui, "Escuchar Obj.")) {
             if (target) {
                 audio_player_stop(app->player);
@@ -1597,6 +1624,30 @@ static void draw_frame(AppState *app) {
             else start_async_recording(app, 1, 0);
         }
         nui_ui_pop_id(ui);
+        if (nui_ui_button(ui, "Evaluar Frase")) {
+            if (app->has_audio && app->phrase_eval && app->proj.word_count > 0) {
+                int has_any_time = 0;
+                for (int wi = 0; wi < app->proj.word_count; wi++) {
+                    if (app->proj.words[wi].has_time) { has_any_time = 1; break; }
+                }
+                if (!has_any_time) auto_align_words_energy(app);
+                int ne = phon_evaluate_phrase(&app->profile, (TargetLanguage)app->target_lang,
+                                              app->audio.samples, app->audio.num_frames, app->audio.sample_rate,
+                                              app->proj.words, app->proj.word_count, app->phrase_eval);
+                app->has_phrase_eval = (ne > 0);
+                if (ne > 0) {
+                    snprintf(app->status_msg, sizeof(app->status_msg),
+                             "Frase evaluada: %d/%d aprobadas (promedio %.1f%%)",
+                             app->phrase_eval->passed_count, ne, app->phrase_eval->mean_score_0_100);
+                } else {
+                    snprintf(app->status_msg, sizeof(app->status_msg),
+                             "Evaluar Frase: no se encontraron palabras alineadas para este idioma.");
+                }
+            } else {
+                snprintf(app->status_msg, sizeof(app->status_msg),
+                         "Evaluar Frase: graba o carga audio y escribe palabras en la transcripcion.");
+            }
+        }
         if (target && target->example) {
             char ex_lbl[96];
             snprintf(ex_lbl, sizeof(ex_lbl), "Ej: %s", target->example);
@@ -1619,9 +1670,9 @@ static void draw_frame(AppState *app) {
             else snprintf(vot_str, sizeof(vot_str), "%.1f", a->vot_ms);
             if (target && target->pclass == PHONEME_VOWEL && jr.f2_prime_hz > 0.0) {
                 snprintf(meas, sizeof(meas),
-                         "F1=%.0f F2=%.0f F3=%.0f Hz (p=%d) | F2'=%.0f (Z3-Z2=%.1f Bk) | F0=%.0f | %.0f ms",
+                         "F1=%.0f F2=%.0f F3=%.0f Hz (p=%d) | F2'=%.0f | VISC=%.1f Bk | F0=%.0f | %.0f ms",
                          a->formants.freq[0], a->formants.freq[1], a->formants.freq[2],
-                         a->formants.selected_lpc_order, jr.f2_prime_hz, jr.z3_minus_z2_bark,
+                         a->formants.selected_lpc_order, jr.f2_prime_hz, jr.visc_glide_bark,
                          a->pitch.voiced ? a->pitch.f0_hz : 0.0, a->duration_ms);
             } else {
                 snprintf(meas, sizeof(meas),
@@ -1660,6 +1711,61 @@ static void draw_frame(AppState *app) {
             draw_tone_plot(app, plot_r, target, &jr);
         } else {
             draw_vowel_plot(app, plot_r, target, &jr);
+        }
+
+        /* 5. Word-by-word Phrase Evaluation Scorecard (click any word to inspect) */
+        if (app->has_phrase_eval && app->phrase_eval && app->phrase_eval->evaluated_count > 0) {
+            nui_ui_separator(ui);
+            const PhraseEvalResult *pe = app->phrase_eval;
+            char psum[192];
+            if (pe->worst_item_idx >= 0 && pe->worst_item_idx < pe->count) {
+                const WordEvalResult *wr = &pe->items[pe->worst_item_idx];
+                snprintf(psum, sizeof(psum), "Frase: %d/%d OK | Prom: %.1f%% | Foco: '%s' (%.0f%%)",
+                         pe->passed_count, pe->evaluated_count, pe->mean_score_0_100,
+                         app->proj.words[wr->word_idx].text, wr->combined_score);
+            } else {
+                snprintf(psum, sizeof(psum), "Frase: %d/%d OK | Prom: %.1f%%",
+                         pe->passed_count, pe->evaluated_count, pe->mean_score_0_100);
+            }
+            int sw[2] = { 0, 100 };
+            nui_ui_row(ui, 2, sw, 22);
+            nui_ui_label_ex(ui, psum, app->font_small, COL_ACCENT, NUI_UI_ALIGN_LEFT);
+            nui_ui_progress(ui, (float)(pe->mean_score_0_100 / 100.0),
+                            (pe->passed_count == pe->evaluated_count) ? COL_GREEN : COL_ACCENT);
+
+            for (int k = 0; k < pe->count; k++) {
+                const WordEvalResult *it = &pe->items[k];
+                if (!it->evaluated || !it->target) continue;
+                const AlignWord *aw = &app->proj.words[it->word_idx];
+                nui_ui_push_id_int(ui, 7000 + k);
+                int rw[3] = { 76, 155, 0 };
+                nui_ui_row(ui, 3, rw, 22);
+                nui_ui_badge(ui, it->combined_pass ? "OK" : "AJUSTE", it->combined_pass ? COL_GREEN : COL_RED);
+                char wlbl[96];
+                if (it->has_tone_judge && it->tone_target) {
+                    snprintf(wlbl, sizeof(wlbl), "%s /%s/ [%s] %.0f%%",
+                             aw->text, it->target->ipa, it->tone_target->ipa, it->combined_score);
+                } else {
+                    snprintf(wlbl, sizeof(wlbl), "%s /%s/ %.0f%%",
+                             aw->text, it->target->ipa, it->combined_score);
+                }
+                if (nui_ui_selectable(ui, wlbl, app->selected_word == it->word_idx)) {
+                    app->selected_word = it->word_idx;
+                    app->has_sel = 1;
+                    app->sel_start = aw->start_time;
+                    app->sel_end = aw->end_time;
+                    app->has_analysis = 0;
+                    int nt = phon_get_target_count((TargetLanguage)app->target_lang);
+                    for (int ti = 0; ti < nt; ti++) {
+                        if (phon_get_target((TargetLanguage)app->target_lang, ti) == it->target) {
+                            app->target_idx = ti;
+                            break;
+                        }
+                    }
+                }
+                nui_ui_label_ex(ui, it->judge.feedback, app->font_small, COL_TEXT_DIM, NUI_UI_ALIGN_LEFT);
+                nui_ui_pop_id(ui);
+            }
         }
     } else if (app->right_tab == 1) {
         /* ── Guided L1 Calibration Wizard (8 steps) ── */
@@ -1934,6 +2040,7 @@ int main(int argc, char **argv) {
     app.font_small = f_sml;
     app.player = audio_player_create();
     app.recorder = audio_recorder_create();
+    app.phrase_eval = (PhraseEvalResult *)calloc(1, sizeof(PhraseEvalResult));
     app.rec_auto_2s = 0; /* Start/Stop manual by default */
     app.selected_word = -1;
     app.selected_sent = -1;
@@ -2015,6 +2122,7 @@ int main(int argc, char **argv) {
 
     nui_gapbuf_destroy(app.trans_buf);
     dsp_spectrogram_free(&app.spec);
+    free(app.phrase_eval);
     audio_recorder_destroy(app.recorder);
     audio_player_destroy(app.player);
     audio_free(&app.ref_synth);

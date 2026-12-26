@@ -480,6 +480,93 @@ static void test_audit_regressions(void) {
     assert(peek_sr == 0);
 }
 
+static void test_visc_and_phrase_evaluation(void) {
+    printf("[TEST] VISC Trajectories & Full-Phrase Word-by-Word Evaluator...\n");
+    SpeakerProfile pm;
+    phon_profile_init_default(&pm);
+    const int sr = 16000;
+
+    /* 1. Steady Klatt /y:/ should have low VISC glide and no excess diphthongization */
+    const L2TargetNorm *de_y = phon_find_target_by_ipa(LANG_GERMAN, "yː");
+    const L2TargetNorm *de_o = phon_find_target_by_ipa(LANG_GERMAN, "øː");
+    assert(de_y && de_o);
+
+    AudioBuffer by, bo;
+    memset(&by, 0, sizeof(by));
+    memset(&bo, 0, sizeof(bo));
+    assert(synth_target_reference(&pm, de_y, sr, &by) == 0);
+    assert(synth_target_reference(&pm, de_o, sr, &bo) == 0);
+
+    AcousticAnalysis ay = dsp_analyze_segment(by.samples, by.num_frames, sr, 0.03, by.duration - 0.03, 5000.0);
+    JudgeResult jy = phon_judge_production(&pm, de_y, &ay);
+    printf("       Steady Klatt /y:/ VISC=%.2f Bk (excess=%d, score=%.1f)\n",
+           jy.visc_glide_bark, jy.visc_excess_diphthong, jy.score_0_100);
+    assert(jy.visc_glide_bark < 0.8);
+    assert(jy.visc_excess_diphthong == 0);
+
+    /* 2. Excessive diphthongization on monophthong /e:/ must trigger VISC flag */
+    const L2TargetNorm *de_e = phon_find_target_by_ipa(LANG_GERMAN, "eː");
+    assert(de_e != NULL);
+    AcousticAnalysis obs_drift;
+    memset(&obs_drift, 0, sizeof(obs_drift));
+    obs_drift.duration_ms = 160.0;
+    obs_drift.formants.count = 3;
+    obs_drift.formants.freq[0] = de_e->ref_f1;
+    obs_drift.formants.freq[1] = de_e->ref_f2;
+    obs_drift.formants.freq[2] = de_e->ref_f3;
+    obs_drift.formants_20.count = 2;
+    obs_drift.formants_20.freq[0] = 650.0; obs_drift.formants_20.freq[1] = 1250.0; /* /a/-like start */
+    obs_drift.formants_80.count = 2;
+    obs_drift.formants_80.freq[0] = 300.0; obs_drift.formants_80.freq[1] = 2100.0; /* /i/-like end */
+    JudgeResult jdr = phon_judge_production(&pm, de_e, &obs_drift);
+    assert(jdr.visc_glide_bark > 1.45 && jdr.visc_excess_diphthong == 1);
+
+    /* 3. Word-to-target resolution for German & Mandarin */
+    const L2TargetNorm *tone_t = NULL;
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "müde", "", NULL)->ipa, "yː") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "Mücke", "", NULL)->ipa, "ʏ") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "schön", "", NULL)->ipa, "øː") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "Hölle", "", NULL)->ipa, "œ") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "ich", "", NULL)->ipa, "ç") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "ach", "", NULL)->ipa, "x") == 0);
+    assert(strcmp(phon_match_word_target(LANG_GERMAN, "heute", "", NULL)->ipa, "ɔʏ") == 0);
+
+    const L2TargetNorm *m_nu = phon_match_word_target(LANG_MANDARIN, "nǚ", "", &tone_t);
+    assert(m_nu && strcmp(m_nu->ipa, "y") == 0 && tone_t && strcmp(tone_t->ipa, "214") == 0);
+    const L2TargetNorm *m_er = phon_match_word_target(LANG_MANDARIN, "èr", "", &tone_t);
+    assert(m_er && strcmp(m_er->ipa, "əɚ") == 0 && tone_t && strcmp(tone_t->ipa, "51") == 0);
+    const L2TargetNorm *m_ma = phon_match_word_target(LANG_MANDARIN, "ma2", "", &tone_t);
+    assert(m_ma && strcmp(m_ma->ipa, "35") == 0);
+
+    /* 4. Full-phrase word-by-word evaluation on concatenated Klatt "müde schön" */
+    size_t gap = (size_t)(0.05 * sr);
+    size_t tot = by.num_frames + gap + bo.num_frames;
+    float *phrase_wav = (float *)calloc(tot, sizeof(float));
+    assert(phrase_wav != NULL);
+    memcpy(phrase_wav, by.samples, by.num_frames * sizeof(float));
+    memcpy(phrase_wav + by.num_frames + gap, bo.samples, bo.num_frames * sizeof(float));
+
+    AlignProject ap;
+    align_project_init(&ap);
+    align_sync_words(&ap, "müde schön");
+    assert(ap.word_count == 2);
+    ap.words[0].has_time = 1; ap.words[0].start_time = 0.02; ap.words[0].end_time = by.duration - 0.02;
+    double s2 = (double)(by.num_frames + gap) / (double)sr;
+    ap.words[1].has_time = 1; ap.words[1].start_time = s2 + 0.02; ap.words[1].end_time = s2 + bo.duration - 0.02;
+
+    PhraseEvalResult *pe = (PhraseEvalResult *)calloc(1, sizeof(PhraseEvalResult));
+    assert(pe != NULL);
+    int ne = phon_evaluate_phrase(&pm, LANG_GERMAN, phrase_wav, tot, sr, ap.words, ap.word_count, pe);
+    printf("       Phrase 'müde schön' -> %d/%d passed, mean=%.1f%%\n",
+           pe->passed_count, ne, pe->mean_score_0_100);
+    assert(ne == 2 && pe->passed_count == 2 && pe->mean_score_0_100 > 80.0);
+
+    free(pe);
+    free(phrase_wav);
+    audio_free(&by);
+    audio_free(&bo);
+}
+
 int main(void) {
     test_fft_and_moments();
     test_burg_formants_and_pitch();
@@ -488,6 +575,7 @@ int main(void) {
     test_vad_and_f2_prime();
     test_boersma_hillenbrand_and_klatt();
     test_audit_regressions();
+    test_visc_and_phrase_evaluation();
     test_ctc_forced_aligner();
     test_align_model();
     printf("ALL C11 TESTS PASSED!\n");

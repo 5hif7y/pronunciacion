@@ -48,6 +48,8 @@ typedef struct {
     FormantResult formants;        /* Steady-state formants (central 60%, multi-order median) */
     FormantResult formants_onset;  /* +20 ms from start (diphthongs, Patzold & Simpson 1997) */
     FormantResult formants_offset; /* -20 ms from end (diphthongs, Patzold & Simpson 1997) */
+    FormantResult formants_20;     /* VISC 20% slice (Strange & Bohn 1998; Hillenbrand 1995) */
+    FormantResult formants_80;     /* VISC 80% slice */
     double f2_onset_hz;            /* F2 at first glottal pulse post-VOT (Sussman 1993 locus) */
     SpectralMoments moments;       /* Linear moments M1..M4 + peak (Jongman 2000) */
     SpectralMoments moments_bark;  /* Weighted Bark moments for sibilants (Forrest 1988) */

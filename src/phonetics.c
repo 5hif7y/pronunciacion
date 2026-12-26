@@ -670,6 +670,20 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         }
 
         double dm = sqrt(z1 * z1 + z2 * z2 + w3 * z3 * z3 + w_dur * z_dur * z_dur);
+
+        /* VISC: Vowel Inherent Spectral Change (20% -> 80%, Strange & Bohn 1998; Hillenbrand 1995) */
+        if (obs->formants_20.count >= 2 && obs->formants_80.count >= 2 &&
+            obs->formants_20.freq[0] > 100.0 && obs->formants_80.freq[0] > 100.0) {
+            res.visc_df1_bark = phon_hz_to_bark(obs->formants_80.freq[0]) - phon_hz_to_bark(obs->formants_20.freq[0]);
+            res.visc_df2_bark = phon_hz_to_bark(obs->formants_80.freq[1]) - phon_hz_to_bark(obs->formants_20.freq[1]);
+            res.visc_glide_bark = hypot(res.visc_df1_bark, res.visc_df2_bark);
+            if (obs->duration_ms >= 80.0 && res.visc_glide_bark > 1.45) {
+                res.visc_excess_diphthong = 1;
+                double excess = res.visc_glide_bark - 1.45;
+                dm = sqrt(dm * dm + 0.18 * excess * excess);
+            }
+        }
+
         int missing_critical_f3 = ((obs->formants.count < 3 || obs->formants.freq[2] <= 500.0) &&
                                    (target->is_front_rounded || w3 >= 0.80));
         double pass_thresh = missing_critical_f3 ? 1.05 : 1.35;
@@ -684,6 +698,10 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
                 snprintf(res.feedback, sizeof(res.feedback),
                          "En zona F1/F2 (D_M=%.2f), pero F3 no detectado: verifica redondeamiento/rotizacion.",
                          dm);
+            } else if (res.visc_excess_diphthong) {
+                snprintf(res.feedback, sizeof(res.feedback),
+                         "En zona (D_M=%.2f), pero ligera diptongacion (VISC=%.1f Bk): mantene la vocal estable.",
+                         dm, res.visc_glide_bark);
             } else {
                 snprintf(res.feedback, sizeof(res.feedback),
                          "Excelente! Dentro de tu zona objetivo (D_M=%.2f, dur=%.0f ms).",
@@ -766,18 +784,33 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
         }
 
         double dm = sqrt(0.5 * (z1s * z1s + z2s * z2s + z1e * z1e + z2e * z2e) + 0.6 * z3e * z3e);
+
+        /* VISC glide magnitude for diphthong trajectory check */
+        const FormantResult *v20 = (obs->formants_20.count >= 2) ? &obs->formants_20 : &obs->formants_onset;
+        const FormantResult *v80 = (obs->formants_80.count >= 2) ? &obs->formants_80 : &obs->formants_offset;
+        if (v20->count >= 2 && v80->count >= 2 && v20->freq[0] > 100.0 && v80->freq[0] > 100.0) {
+            res.visc_df1_bark = phon_hz_to_bark(v80->freq[0]) - phon_hz_to_bark(v20->freq[0]);
+            res.visc_df2_bark = phon_hz_to_bark(v80->freq[1]) - phon_hz_to_bark(v20->freq[1]);
+            res.visc_glide_bark = hypot(res.visc_df1_bark, res.visc_df2_bark);
+        }
+
         res.mahalanobis_dist = dm;
         res.score_0_100 = 100.0 * exp(-0.26 * dm * dm);
         res.pass = (dm <= 1.55);
 
         if (res.pass) {
             snprintf(res.feedback, sizeof(res.feedback),
-                     "Diptongo /%s/ logrado! Trayectoria F2: %.0f -> %.0f Hz (D_M=%.2f).",
-                     target->ipa, obs->formants_onset.freq[1], obs->formants_offset.freq[1], dm);
+                     "Diptongo /%s/ logrado! Trayectoria F2: %.0f -> %.0f Hz (VISC=%.1f Bk, D_M=%.2f).",
+                     target->ipa, obs->formants_onset.freq[1], obs->formants_offset.freq[1],
+                     res.visc_glide_bark, dm);
         } else if (target->ref_f3_end > 500.0 && z3e > 1.2) {
             snprintf(res.feedback, sizeof(res.feedback),
                      "Falta rotizacion final en /%s/ (D_M=%.2f): eleva/retrae la punta lingual para bajar F3.",
                      target->ipa, dm);
+        } else if (res.visc_glide_bark > 0.0 && res.visc_glide_bark < 0.55) {
+            snprintf(res.feedback, sizeof(res.feedback),
+                     "Movimiento insuficiente en /%s/ (VISC=%.1f Bk, D_M=%.2f): desliza del inicio al cierre.",
+                     target->ipa, res.visc_glide_bark, dm);
         } else {
             double err_start = hypot(z1s, z2s);
             double err_end   = hypot(z1e, z2e);
@@ -957,4 +990,238 @@ JudgeResult phon_judge_production(const SpeakerProfile *profile,
     }
 
     return res;
+}
+
+const L2TargetNorm *phon_find_target_by_ipa(TargetLanguage lang, const char *ipa) {
+    if (!ipa || !ipa[0]) return NULL;
+    int n = phon_get_target_count(lang);
+    for (int i = 0; i < n; i++) {
+        const L2TargetNorm *t = phon_get_target(lang, i);
+        if (t && strcmp(t->ipa, ipa) == 0) return t;
+    }
+    return NULL;
+}
+
+static void lower_ascii_copy(const char *src, char *dst, size_t cap) {
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        /* Map common UTF-8 uppercase umlauts Ü(C3 9C)->ü(C3 BC), Ö(C3 96)->ö(C3 B6), Ä(C3 84)->ä(C3 A4) */
+        if (c == 0xC3 && src[i + 1] != '\0' && j + 2 < cap) {
+            unsigned char c2 = (unsigned char)src[i + 1];
+            if (c2 == 0x9C) c2 = 0xBC;
+            else if (c2 == 0x96) c2 = 0xB6;
+            else if (c2 == 0x84) c2 = 0xA4;
+            dst[j++] = (char)c;
+            dst[j++] = (char)c2;
+            i++;
+            continue;
+        }
+        dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+}
+
+/* Detect Mandarin tone 1..4 from Pinyin diacritics or trailing digit */
+static const L2TargetNorm *detect_mandarin_tone_target(const char *w) {
+    if (!w || !w[0]) return NULL;
+    static const char *T1[] = { "ā", "ē", "ī", "ō", "ū", "ǖ", NULL };
+    static const char *T2[] = { "á", "é", "í", "ó", "ú", "ǘ", NULL };
+    static const char *T3[] = { "ǎ", "ě", "ǐ", "ǒ", "ǔ", "ǚ", NULL };
+    static const char *T4[] = { "à", "è", "ì", "ò", "ù", "ǜ", NULL };
+
+    for (int i = 0; T1[i]; i++) if (strstr(w, T1[i])) return phon_find_target_by_ipa(LANG_MANDARIN, "55");
+    for (int i = 0; T2[i]; i++) if (strstr(w, T2[i])) return phon_find_target_by_ipa(LANG_MANDARIN, "35");
+    for (int i = 0; T3[i]; i++) if (strstr(w, T3[i])) return phon_find_target_by_ipa(LANG_MANDARIN, "214");
+    for (int i = 0; T4[i]; i++) if (strstr(w, T4[i])) return phon_find_target_by_ipa(LANG_MANDARIN, "51");
+
+    size_t len = strlen(w);
+    while (len > 0 && (w[len - 1] == '.' || w[len - 1] == ',' || w[len - 1] == '!' || w[len - 1] == '?')) len--;
+    if (len > 0) {
+        char last = w[len - 1];
+        if (last == '1') return phon_find_target_by_ipa(LANG_MANDARIN, "55");
+        if (last == '2') return phon_find_target_by_ipa(LANG_MANDARIN, "35");
+        if (last == '3') return phon_find_target_by_ipa(LANG_MANDARIN, "214");
+        if (last == '4') return phon_find_target_by_ipa(LANG_MANDARIN, "51");
+    }
+    return NULL;
+}
+
+const L2TargetNorm *phon_match_word_target(TargetLanguage lang, const char *word_text,
+                                           const char *word_ipa,
+                                           const L2TargetNorm **out_tone_target) {
+    if (out_tone_target) *out_tone_target = NULL;
+
+    char wlow[ALIGN_MAX_TEXT * 2];
+    lower_ascii_copy(word_text, wlow, sizeof(wlow));
+
+    const L2TargetNorm *tone_t = (lang == LANG_MANDARIN) ? detect_mandarin_tone_target(wlow) : NULL;
+    if (out_tone_target) *out_tone_target = tone_t;
+
+    /* 1. Explicit IPA match (longest IPA substring in catalog wins) */
+    if (word_ipa && word_ipa[0]) {
+        int n = phon_get_target_count(lang);
+        const L2TargetNorm *best = NULL;
+        size_t best_len = 0;
+        for (int i = 0; i < n; i++) {
+            const L2TargetNorm *t = phon_get_target(lang, i);
+            if (!t || !t->ipa[0]) continue;
+            size_t ilen = strlen(t->ipa);
+            if (ilen > best_len && strstr(word_ipa, t->ipa) != NULL) {
+                best = t;
+                best_len = ilen;
+            }
+        }
+        if (best) {
+            if (best->pclass == PHONEME_TONE && out_tone_target) *out_tone_target = NULL;
+            return best;
+        }
+    }
+
+    if (!wlow[0]) return tone_t;
+
+    /* 2. Language-specific orthography / Pinyin heuristics */
+    if (lang == LANG_MANDARIN) {
+        if (strstr(wlow, "ü") || strstr(wlow, "ǖ") || strstr(wlow, "ǘ") ||
+            strstr(wlow, "ǚ") || strstr(wlow, "ǜ") ||
+            strstr(wlow, "yu") || strstr(wlow, "yū") || strstr(wlow, "yú") || strstr(wlow, "yǔ") || strstr(wlow, "yù") ||
+            strstr(wlow, "ju") || strstr(wlow, "qu") || strstr(wlow, "xu")) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "y");
+        }
+        if (strstr(wlow, "er") || strstr(wlow, "ēr") || strstr(wlow, "ér") || strstr(wlow, "ěr") || strstr(wlow, "èr")) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "əɚ");
+        }
+        if (strncmp(wlow, "sh", 2) == 0) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "ʂ");
+        }
+        if (wlow[0] == 'x') {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "ɕ");
+        }
+        if (strncmp(wlow, "zh", 2) == 0 && (strstr(wlow, "i") || strstr(wlow, "ī") || strstr(wlow, "í") || strstr(wlow, "ǐ") || strstr(wlow, "ì"))) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "ɻ̩");
+        }
+        if ((wlow[0] == 's' || wlow[0] == 'z' || wlow[0] == 'c') &&
+            (strstr(wlow, "i") || strstr(wlow, "ī") || strstr(wlow, "í") || strstr(wlow, "ǐ") || strstr(wlow, "ì"))) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "ɹ̩");
+        }
+        if (strstr(wlow, "e") || strstr(wlow, "ē") || strstr(wlow, "é") || strstr(wlow, "ě") || strstr(wlow, "è")) {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "ɤ");
+        }
+        if (wlow[0] == 'p' || wlow[0] == 't' || wlow[0] == 'k') {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "pʰ");
+        }
+        if (wlow[0] == 'b' || wlow[0] == 'd' || wlow[0] == 'g') {
+            return phon_find_target_by_ipa(LANG_MANDARIN, "p");
+        }
+        if (tone_t) {
+            if (out_tone_target) *out_tone_target = NULL;
+            return tone_t;
+        }
+        return NULL;
+    } else {
+        /* German orthography heuristics */
+        if (strstr(wlow, "äu") || strstr(wlow, "eu")) return phon_find_target_by_ipa(LANG_GERMAN, "ɔʏ");
+        if (strstr(wlow, "ei") || strstr(wlow, "ai")) return phon_find_target_by_ipa(LANG_GERMAN, "aɪ");
+        if (strstr(wlow, "au")) return phon_find_target_by_ipa(LANG_GERMAN, "aʊ");
+
+        /* Umlauts: check double consonant after ü/ö for lax short vs tense long */
+        const char *pu = strstr(wlow, "ü");
+        if (pu) {
+            const char *after = pu + 2; /* UTF-8 'ü' is 2 bytes */
+            int lax = (after[0] && after[1] && after[0] == after[1] && after[0] != 'h') ||
+                      (strncmp(after, "ck", 2) == 0) || (strncmp(after, "tz", 2) == 0);
+            return phon_find_target_by_ipa(LANG_GERMAN, lax ? "ʏ" : "yː");
+        }
+        const char *po = strstr(wlow, "ö");
+        if (po) {
+            const char *after = po + 2;
+            int lax = (after[0] && after[1] && after[0] == after[1] && after[0] != 'h') ||
+                      (strncmp(after, "ck", 2) == 0);
+            return phon_find_target_by_ipa(LANG_GERMAN, lax ? "œ" : "øː");
+        }
+        /* ich-Laut /ç/ vs ach-Laut /x/ (skip 'sch') */
+        const char *pch = strstr(wlow, "ch");
+        if (pch && !(pch > wlow && *(pch - 1) == 's')) {
+            int back = 0;
+            if (pch > wlow) {
+                char prev = *(pch - 1);
+                if (prev == 'a' || prev == 'o' || prev == 'u') back = 1;
+            }
+            return phon_find_target_by_ipa(LANG_GERMAN, back ? "x" : "ç");
+        }
+        if (strstr(wlow, "ie")) return phon_find_target_by_ipa(LANG_GERMAN, "iː");
+        if (strstr(wlow, "aa") || strstr(wlow, "ah")) return phon_find_target_by_ipa(LANG_GERMAN, "aː");
+        if (strstr(wlow, "ee") || strstr(wlow, "eh")) return phon_find_target_by_ipa(LANG_GERMAN, "eː");
+        if (strstr(wlow, "oo") || strstr(wlow, "oh")) return phon_find_target_by_ipa(LANG_GERMAN, "oː");
+        if (strstr(wlow, "uh")) return phon_find_target_by_ipa(LANG_GERMAN, "uː");
+        if (wlow[0] == 'p' || wlow[0] == 't' || wlow[0] == 'k') return phon_find_target_by_ipa(LANG_GERMAN, "pʰ");
+        if (strstr(wlow, "a")) return phon_find_target_by_ipa(LANG_GERMAN, "a");
+        if (strstr(wlow, "i")) return phon_find_target_by_ipa(LANG_GERMAN, "ɪ");
+        if (strstr(wlow, "e")) return phon_find_target_by_ipa(LANG_GERMAN, "ɛ");
+        if (strstr(wlow, "o")) return phon_find_target_by_ipa(LANG_GERMAN, "ɔ");
+        if (strstr(wlow, "u")) return phon_find_target_by_ipa(LANG_GERMAN, "ʊ");
+        return NULL;
+    }
+}
+
+int phon_evaluate_phrase(const SpeakerProfile *profile, TargetLanguage lang,
+                         const float *samples, size_t num_frames, int sample_rate,
+                         const AlignWord *words, int word_count,
+                         PhraseEvalResult *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->worst_item_idx = -1;
+    if (!profile || !samples || num_frames == 0 || sample_rate <= 0 || !words || word_count <= 0) {
+        return 0;
+    }
+
+    double max_f = phon_profile_max_formant_hz(profile);
+    double sum_score = 0.0;
+    double worst_score = 101.0;
+
+    for (int i = 0; i < word_count && out->count < PRON_MAX_PHRASE_WORDS; i++) {
+        const AlignWord *w = &words[i];
+        if (!w->has_time || w->end_time <= w->start_time + 0.02) continue;
+
+        const L2TargetNorm *tone_t = NULL;
+        const L2TargetNorm *target = phon_match_word_target(lang, w->text, w->ipa, &tone_t);
+        if (!target) continue;
+
+        WordEvalResult *it = &out->items[out->count];
+        it->word_idx = i;
+        it->target = target;
+        it->tone_target = tone_t;
+
+        AcousticAnalysis anal = dsp_analyze_segment(samples, num_frames, sample_rate,
+                                                    w->start_time, w->end_time, max_f);
+        it->judge = phon_judge_production(profile, target, &anal);
+        it->evaluated = 1;
+
+        if (tone_t && tone_t != target && target->pclass != PHONEME_TONE) {
+            it->tone_judge = phon_judge_production(profile, tone_t, &anal);
+            it->has_tone_judge = 1;
+            it->combined_score = 0.60 * it->judge.score_0_100 + 0.40 * it->tone_judge.score_0_100;
+            it->combined_pass = (it->judge.pass && it->tone_judge.pass);
+        } else {
+            it->combined_score = it->judge.score_0_100;
+            it->combined_pass = it->judge.pass;
+        }
+
+        sum_score += it->combined_score;
+        if (it->combined_pass) out->passed_count++;
+        if (it->combined_score < worst_score) {
+            worst_score = it->combined_score;
+            out->worst_item_idx = out->count;
+        }
+        out->evaluated_count++;
+        out->count++;
+    }
+
+    if (out->evaluated_count > 0) {
+        out->mean_score_0_100 = sum_score / (double)out->evaluated_count;
+    }
+    return out->evaluated_count;
 }

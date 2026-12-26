@@ -1495,6 +1495,21 @@ AcousticAnalysis dsp_analyze_segment(const float *samples, size_t total_frames, 
         out.formants_offset = out.formants;
     }
 
+    /* VISC 20% and 80% formant slices (Strange & Bohn 1998; Hillenbrand et al. 1995) */
+    if (len >= win_40ms * 2) {
+        size_t c20 = (size_t)round(0.20 * (double)len);
+        size_t c80 = (size_t)round(0.80 * (double)len);
+        size_t s20 = (c20 > win_40ms / 2) ? (c20 - win_40ms / 2) : 0;
+        size_t s80 = (c80 > win_40ms / 2) ? (c80 - win_40ms / 2) : 0;
+        if (s20 + win_40ms > len) s20 = len - win_40ms;
+        if (s80 + win_40ms > len) s80 = len - win_40ms;
+        out.formants_20 = dsp_extract_formants_burg(seg + s20, win_40ms, sample_rate, max_formant_hz, 4);
+        out.formants_80 = dsp_extract_formants_burg(seg + s80, win_40ms, sample_rate, max_formant_hz, 4);
+    } else {
+        out.formants_20 = out.formants;
+        out.formants_80 = out.formants;
+    }
+
     /* Post-burst stop moments (Forrest 1988) & F2 onset at first glottal pulse post-VOT (Sussman 1993) */
     if (out.vot_ms > (PRON_VOT_NA + 10.0) && burst_sample < len) {
         out.burst_moments = dsp_stop_burst_moments(seg + burst_sample, len - burst_sample, sample_rate);
